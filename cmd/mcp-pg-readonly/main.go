@@ -31,8 +31,10 @@ import (
 	"log"
 	"net/url"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"mini-mcp/internal/anon"
 	"mini-mcp/internal/pg"
@@ -146,9 +148,11 @@ func main() {
 	// entries run this same binary on the same host:port and differ only by
 	// --database.
 	host, port := envOr("PGHOST", defaultHost), envOr("PGPORT", defaultPort)
-	pg.RegisterTools(server, pool, *user, *pwdEnvName, *database, host, port)
+	pg.RegisterTools(server, pool, *user, *pwdEnvName, *database, host, port, "pg", "public", "")
 
-	ctx := context.Background()
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
 	if err := server.Run(ctx, &mcp.StdioTransport{}); err != nil {
 		fmt.Fprintf(os.Stderr, "serve error: %v\n", err)
 		os.Exit(1)
@@ -197,6 +201,14 @@ func runSelftest(ctx context.Context, pool *pgxpool.Pool, database string) int {
 		return 1
 	}
 	fmt.Fprintf(os.Stderr, "ok: SELECT 1 -> %d row(s)\n", res.RowCount)
+
+	// Verify the connected database matches --database (poncho-oz lesson:
+	// PGDATABASE in the environment silently overrides the flag).
+	if verr := pg.VerifyDatabase(ctx, pool, database); verr != nil {
+		fmt.Fprintf(os.Stderr, "FAIL: %v\n", verr)
+		return 1
+	}
+	fmt.Fprintf(os.Stderr, "ok: connected to database %q\n", database)
 
 	// Numeric-encoding probe: pgtype.Numeric must render as an exact decimal
 	// string, not fail the query — a live bug let every computed numeric

@@ -60,18 +60,19 @@ func isProdDatabase(database string) bool {
 	return strings.HasSuffix(toLowerASCII(database), prodDatabaseSuffix)
 }
 
-// queryDescriptionFmt is the pg_readonly_query description. Substitutions, in
+// queryDescriptionFmt is the _readonly_query description. Substitutions, in
 // order: the production-warning prefix ("" or the PRODUCTION marker), the
-// database name, host, port, role, role, password-env name. Render it via
-// buildQueryDescription rather than calling fmt.Sprintf by hand — the arg list
-// is positional.
+// database name, host, port, role, role, extra context ("" or a DB-specific
+// sentence about schemas/layers/conventions, always empty for the plain PG
+// server), password-env name. Render it via buildQueryDescription rather than
+// calling fmt.Sprintf by hand — the arg list is positional.
 //
 // The role and the password-env name are interpolated from --user /
 // --password-env so the psql-bypass hint always matches the role this entry
 // actually runs as (mcp_ro locally, e.g. arm_ai_ro on the ARM_AI prod
 // instance). Never hardcode a role/env name here — a wrong hint sends the
 // agent after credentials that don't exist on that host.
-const queryDescriptionFmt = "%sRead-only SQL against PostgreSQL database %s on %s:%s (role %s, READ ONLY transaction). Returns JSON {columns, row_count, truncated, notice, rows}. Caps: 4000 rows / 48KB; for full result sets paginate with LIMIT/OFFSET and repeat. int8/numeric values (count(*), sum/avg/round results) arrive as JSON STRINGS to preserve precision — cast ::int or ::float8 in SQL when you need a JSON number (never cast IDs like nm_id to float). Prefer aggregates (GROUP BY / windows) over raw dumps of large fact tables (e.g. sales). Use $1,$2 placeholders for values. Output is ANONYMIZED: sensitive keywords are replaced with aliases by the server (this is not configurable from your side); when filtering (WHERE/JOIN), use the ALIAS values you saw in previous results — they are translated back transparently; for text equality on anonymized values prefer ILIKE over '=' (the restored keyword spelling may differ in case from the stored value, and PostgreSQL '=' is case-sensitive and would silently return 0 rows). String-extraction, hash and length functions (left/right/substring/split_part/md5/sha*/encode/length/strpos/…) are BLOCKED by the anonymization guard — they can leak derivatives of sensitive values; select the column itself or use aggregates instead. Partial LIKE/ILIKE patterns (like '%%frag%%') are NOT translated and may behave unexpectedly — prefer full-value filters (a pattern containing the whole alias works). The same visible alias may legitimately appear as two GROUP BY rows (two data eras of stored values), and full-literal equality/pattern filters on an alias are auto-expanded to all stored spellings when configured. For heavier read-only analytics (beyond these caps or near the timeout), run psql directly with the SAME read-only role (%s, PGPASSWORD=$%s — NEVER the admin password) and set your own statement_timeout there; the role is SELECT-only, so this stays safe."
+const queryDescriptionFmt = "%sRead-only SQL against PostgreSQL database %s on %s:%s (role %s, READ ONLY transaction).%s Returns JSON {columns, row_count, truncated, notice, rows}. Caps: 4000 rows / 48KB; for full result sets paginate with LIMIT/OFFSET and repeat. int8/numeric values (count(*), sum/avg/round results) arrive as JSON STRINGS to preserve precision — cast ::int or ::float8 in SQL when you need a JSON number (never cast IDs like nm_id to float). Prefer aggregates (GROUP BY / windows) over raw dumps of large fact tables (e.g. sales). Use $1,$2 placeholders for values. Output is ANONYMIZED: sensitive keywords are replaced with aliases by the server (this is not configurable from your side); when filtering (WHERE/JOIN), use the ALIAS values you saw in previous results — they are translated back transparently; for text equality on anonymized values prefer ILIKE over '=' (the restored keyword spelling may differ in case from the stored value, and PostgreSQL '=' is case-sensitive and would silently return 0 rows). String-extraction, hash and length functions (left/right/substring/split_part/md5/sha*/encode/length/strpos/…) are BLOCKED by the anonymization guard — they can leak derivatives of sensitive values; select the column itself or use aggregates instead. Partial LIKE/ILIKE patterns (like '%%frag%%') are NOT translated and may behave unexpectedly — prefer full-value filters (a pattern containing the whole alias works). The same visible alias may legitimately appear as two GROUP BY rows (two data eras of stored values), and full-literal equality/pattern filters on an alias are auto-expanded to all stored spellings when configured. For heavier read-only analytics (beyond these caps or near the timeout), run psql directly with the SAME read-only role (%s, PGPASSWORD=$%s — NEVER the admin password) and set your own statement_timeout there; the role is SELECT-only, so this stays safe."
 
 // prodMarker leads the description of a production database. It is deliberately
 // the first thing in the text: the agent must be able to tell prod from test at
@@ -82,13 +83,18 @@ const prodMarker = "⚠ PRODUCTION database — "
 // database comes from --database (or PGDATABASE), host/port from PGHOST/PGPORT
 // — the CONFIGURED address, deliberately not inet_server_addr(), which behind
 // the docker/NAT boundary reports the container's internal IP (172.17.0.2) and
-// is useless to an agent that wants to run psql itself.
-func buildQueryDescription(role, pwdEnv, database, host, port string) string {
+// is useless to an agent that wants to run psql itself. extra is a DB-specific
+// sentence (schemas, layers, naming conventions) injected after the role; empty
+// for the plain PG server.
+func buildQueryDescription(role, pwdEnv, database, host, port, extra string) string {
 	prod := ""
 	if isProdDatabase(database) {
 		prod = prodMarker
 	}
-	return fmt.Sprintf(queryDescriptionFmt, prod, database, host, port, role, role, pwdEnv)
+	if extra != "" && !strings.HasPrefix(extra, " ") {
+		extra = " " + extra
+	}
+	return fmt.Sprintf(queryDescriptionFmt, prod, database, host, port, role, extra, role, pwdEnv)
 }
 
 // toolErr builds the standard error result. Error text is masked: DB error
@@ -101,13 +107,18 @@ func toolErr(err error) (*mcp.CallToolResult, any, error) {
 }
 
 // RegisterTools wires the three read-only tools onto the server.
-// role/pwdEnv/database/host/port feed the pg_readonly_query description (see
+// role/pwdEnv/database/host/port feed the _readonly_query description (see
 // buildQueryDescription) so the agent sees WHICH database its tools hit.
-func RegisterTools(s *mcp.Server, pool *pgxpool.Pool, role, pwdEnv, database, host, port string) {
+// toolPrefix names the tools (e.g. "pg" → pg_readonly_query; "ozon" →
+// ozon_readonly_query). defaultSchema is the schema default for list_tables
+// ("" = all schemas). extra is injected into the query tool description as
+// DB-specific context (schema/layer conventions — empty for the plain PG
+// server).
+func RegisterTools(s *mcp.Server, pool *pgxpool.Pool, role, pwdEnv, database, host, port, toolPrefix, defaultSchema, extra string) {
 	mcp.AddTool(s, &mcp.Tool{
-		Name:        "pg_readonly_query",
+		Name:        toolPrefix + "_readonly_query",
 		Title:       "Read-only SQL query",
-		Description: buildQueryDescription(role, pwdEnv, database, host, port),
+		Description: buildQueryDescription(role, pwdEnv, database, host, port, extra),
 		Annotations: readOnlyAnnotations,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in queryInput) (*mcp.CallToolResult, any, error) {
 		args := make([]any, len(in.Args))
@@ -124,24 +135,38 @@ func RegisterTools(s *mcp.Server, pool *pgxpool.Pool, role, pwdEnv, database, ho
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
-		Name:        "pg_list_tables",
+		Name:        toolPrefix + "_list_tables",
 		Title:       "List tables",
 		Description: "List tables in a PostgreSQL schema (defaults to public). Returns {columns, rows, row_count, truncated, notice} with one row per table: schema, name, type (BASE TABLE / VIEW / ...).",
 		Annotations: readOnlyAnnotations,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in listTablesInput) (*mcp.CallToolResult, any, error) {
 		schema := in.Schema
 		if schema == "" {
-			schema = "public"
+			schema = defaultSchema
 		}
 		pattern := in.Pattern
 		if pattern == "" {
 			pattern = "%"
 		}
-		const sql = `SELECT table_schema AS schema, table_name AS name, table_type AS type
-		             FROM information_schema.tables
-		             WHERE table_schema = $1 AND table_name LIKE $2
-		             ORDER BY table_name`
-		res, err := RunReadOnly(ctx, pool, sql, []any{schema, pattern})
+		// When defaultSchema is "", list all schemas (schema-qualified DB
+		// like poncho-oz with layered schemas). Schema names are masked.
+		var sql string
+		var args []any
+		if schema != "" {
+			sql = `SELECT table_schema AS schema, table_name AS name, table_type AS type
+			       FROM information_schema.tables
+			       WHERE table_schema = $1 AND table_name LIKE $2
+			       ORDER BY table_name`
+			args = []any{schema, pattern}
+		} else {
+			sql = `SELECT table_schema AS schema, table_name AS name, table_type AS type
+			       FROM information_schema.tables
+			       WHERE table_schema NOT IN ('pg_catalog', 'information_schema')
+			         AND table_name LIKE $1
+			       ORDER BY table_schema, table_name`
+			args = []any{pattern}
+		}
+		res, err := RunReadOnly(ctx, pool, sql, args)
 		if err != nil {
 			return toolErr(err)
 		}
@@ -149,7 +174,7 @@ func RegisterTools(s *mcp.Server, pool *pgxpool.Pool, role, pwdEnv, database, ho
 	})
 
 	mcp.AddTool(s, &mcp.Tool{
-		Name:        "pg_describe_table",
+		Name:        toolPrefix + "_describe_table",
 		Title:       "Describe table",
 		Description: "Describe a PostgreSQL table: columns (name, type, nullable, default), primary/unique constraints, and indexes. Returns an object {schema, table, columns, constraints, indexes}.",
 		Annotations: readOnlyAnnotations,

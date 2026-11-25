@@ -1,0 +1,42 @@
+# Anonymization rules for mcp-ozon-readonly.
+#
+# Copy this file to %USERPROFILE%\.config\mcp-ozon-readonly\anonymize.yaml
+# and fill in the REAL keywords. THE COPY IS A SECRET: it contains the very
+# values you are hiding. Same handling as env.cmd:
+#   - NEVER commit the filled-in file
+#   - lock it down: chmod 600 (Unix) / icacls ... /grant:r "%USERNAME%:F" (Win)
+#   - never paste its contents into an AI session, ticket, or log
+#
+# WB and Ozon MCP servers MAY point at the SAME filled-in anonymize.yaml via
+# --anon-config if they share keywords (e.g. brand names). They may also use
+# separate files if Ozon-specific keywords differ.
+#
+# Rule fields:
+#   read_substring:  the real value stored in the database. Matched as a
+#                    CASE-INSENSITIVE substring by default; longest
+#                    read_substring wins when rules overlap.
+#   write_substring: the alias inserted VERBATIM. Must NOT be empty. The
+#                    agent sees this alias and uses it in WHERE/JOIN — it is
+#                    translated back to the real value inside the MCP process.
+#   eq_any:          optional list of EVERY stored spelling (two-era data).
+#
+# See anonymize.example.yaml for the complete field reference and pitfalls.
+#
+# Ozon-specific exposure surfaces (poncho-oz schema):
+#   raw.ozon_certification_brand.brand_name          — seller brand names (PK)
+#   raw.ozon_certificate.certificate_number/name      — certificate identifiers
+#   raw.ozon_certificate.verification_comment         — free-text comments
+#   raw.ozon_certificate_product.name/offer_id        — product names
+#   raw.ozon_attribute_value.value/info               — dictionary values
+#   raw.ozon_fbs_warehouse.phone/courier_phones       — phone numbers
+#   raw.ozon_fbs_warehouse.address                    — physical addresses
+#
+# security:            <- tunables of the derivative guards
+#   fragment_min_len: 4
+# rules: []            <- deliberate "no masking" instance
+rules:
+  # --- placeholders: replace with your real values, then delete this block ---
+  - read_substring: "ООО Пример-Компания"
+    write_substring: "Клиент-1"
+  - read_substring: "7701234567"          # numeric keyword (ИНН) — matches bigint cells
+    write_substring: "ИНН-1"

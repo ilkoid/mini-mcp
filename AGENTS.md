@@ -1,11 +1,15 @@
-# AGENTS.md — mcp-pg-readonly / mcp-mssql-readonly
+# AGENTS.md — mcp-pg-readonly / mcp-mssql-readonly / mcp-ozon-readonly
 
-Two tiny **read-only MCP servers** for the ZCode agent over stdio JSON-RPC,
+Three tiny **read-only MCP servers** for the ZCode agent over stdio JSON-RPC,
 sharing one **keyword-anonymization engine** (`internal/anon`, YAML rules,
 fail-closed `--anon-config`):
 
-- `mcp-pg-readonly` (PostgreSQL): tools `pg_readonly_query`,
+- `mcp-pg-readonly` (PostgreSQL / WB): tools `pg_readonly_query`,
   `pg_list_tables`, `pg_describe_table`.
+- `mcp-ozon-readonly` (PostgreSQL / Ozon): tools `ozon_readonly_query`,
+  `ozon_list_tables`, `ozon_describe_table`. Same codebase as the PG server,
+  parameterized via `internal/pg`. Targets poncho-oz's five layer schemas
+  (`raw`/`analytics`/`recs`/`cfg`/`ops`) with `ozon_` table prefix.
 - `mcp-mssql-readonly` (SQL Server / DWH): tools `mssql_readonly_query`,
   `mssql_list_dbs`, `mssql_list_tables`, `mssql_describe_table`.
 
@@ -33,14 +37,16 @@ local web search / page reader MCP (see the last table row).
 ## Build, test, run
 
 ```bash
-go build -o ~/bin/mcp-pg-readonly ./cmd/mcp-pg-readonly        # PG binary
+go build -o ~/bin/mcp-pg-readonly ./cmd/mcp-pg-readonly        # PG / WB binary
+go build -o ~/bin/mcp-ozon-readonly ./cmd/mcp-ozon-readonly     # PG / Ozon binary
 go build -o ~/bin/mcp-mssql-readonly ./cmd/mcp-mssql-readonly  # MSSQL binary
 go test ./...                                                 # unit (no DB needed)
 PG_TEST_DSN="postgres://mcp_ro:...@host:port/db?sslmode=disable" \
   go test -run TestReadOnly -v ./...                          # PG integration (skipped w/o DSN)
 MSSQL_TEST_DSN="sqlserver://ai_reader:...@host:1433?database=db" \
   go test -run TestMSSQL -v ./internal/mssql                  # MSSQL integration (skipped w/o DSN)
-~/bin/mcp-pg-readonly --selftest --database wb_data_test       # end-to-end RO + anon check
+~/bin/mcp-pg-readonly --selftest --database wb_data_test       # end-to-end RO + anon check (WB)
+~/bin/mcp-ozon-readonly --selftest --database ozon_data_test   # same for Ozon (PG_USER_PWD)
 ~/bin/mcp-mssql-readonly --selftest --database DWH_MART        # same for MSSQL
 cd mcp-websearch && go vet ./... && go test ./...              # websearch gate (own module, no DB)
 go build -o "C:/Users/Public/bin/mcp-websearch.exe" .          # websearch install (Windows VPS)
@@ -61,12 +67,14 @@ C:/Users/Public/bin/mcp-websearch.exe --selftest               # websearch live 
 
 | File | Role |
 |---|---|
-| `cmd/mcp-pg-readonly/main.go` | PG entry, flags, DSN, `runSelftest`. |
+| `cmd/mcp-pg-readonly/main.go` | PG / WB entry, flags, DSN, `runSelftest`. |
+| `cmd/mcp-ozon-readonly/main.go` | PG / Ozon entry: same binary shape, `arm_ai_ro` / `PG_USER_PWD` defaults, five layer schemas (`raw`/`analytics`/`recs`/`cfg`/`ops`) with `ozon_` prefix injected into the tool description. |
 | `cmd/mcp-mssql-readonly/main.go` | MSSQL entry: mirror flags (+`--encrypt`), DWH endpoint defaults (`MSSQL_HOST`/`MSSQL_PORT`), `runSelftest` with catalog grant checks (SQL Server has no RO txn — the grants ARE the boundary verification). |
-| `internal/anon/anon.go` | **Anonymization engine**: YAML rules → `Apply` (mask out) / `Unmap` (alias→real, before execution) / `ApplyJSON` / numeric rules / eq_any two-era expansion / GuardFragments / CheckBlockedFunctions. DB-agnostic — shared by both binaries. |
+| `internal/anon/anon.go` | **Anonymization engine**: YAML rules → `Apply` (mask out) / `Unmap` (alias→real, before execution) / `ApplyJSON` / numeric rules / eq_any two-era expansion / GuardFragments / CheckBlockedFunctions. DB-agnostic — shared by all three binaries. |
 | `internal/anon/textual.go` | `DecodeTextual` (UTF-8/UTF-16-BOM decode) backing the binary guards of both dialects. |
 | `internal/result/result.go` | **Shared result envelope**: `Result` JSON shape, caps (4000 rows / 48KB), `Builder`, truncation notice, empty-result heuristic. |
-| `internal/pg/tools.go` | PG MCP tool registration, shared annotations, `DescribeTable`, masked error results (`toolErr`). |
+| `internal/pg/tools.go` | PG MCP tool registration (parameterized: `toolPrefix` / `defaultSchema` / `extra` context), shared annotations, `DescribeTable`, masked error results (`toolErr`). Used by both `mcp-pg-readonly` and `mcp-ozon-readonly`. |
+| `internal/pg/verify.go` | `VerifyDatabase` — compares `current_database()` with the expected name right after connect (poncho-oz lesson: PGDATABASE silently overrides `--database`). |
 | `internal/pg/ro.go` | PG **security core**: `RunReadOnly` (RO txn + statement_timeout), `RejectUnsafeSQL`, `NewPool`, PG blocked-function list, `renderPGComparison`. |
 | `internal/pg/encode.go` | PG→JSON type mapping (int8/numeric as strings, etc.) + cell masking (strings, json/jsonb walk, numeric keywords, bytea guard). |
 | `internal/mssql/conn.go` | sqlserver:// DSN builder via `mssql.NewConnector` (`SessionInitSQL = SET LANGUAGE us_english` — the DWH login's default language is Swedish, and error texts arrived in Swedish until 2026-09-04), single-connection pool (`MaxOpenConns=1`). |
@@ -74,13 +82,18 @@ C:/Users/Public/bin/mcp-websearch.exe --selftest               # websearch live 
 | `internal/mssql/ro.go` | MSSQL execution core: Unmap → precheck → eq_any expansion (`renderTSQLComparison` → `IN (N'…')`) → ctx timeouts → guards on output. |
 | `internal/mssql/encode.go` | T-SQL→JSON mapping by `DatabaseTypeName()`: BIGINT/DECIMAL/MONEY → strings, UNIQUEIDENTIFIER → canonical text (TDS byte order!), TIME → clock text, VARBINARY → binary guard, NVARCHAR/XML → Apply+Guard. |
 | `internal/mssql/tools.go` | MSSQL MCP tool registration (4 tools), `DescribeTable` via sys.columns/sys.key_constraints + sys.indexes (key columns; added 2026-09-04 after the live test report), role/env-interpolated description. |
-| `anonymize.example.yaml` | Template for the SECRET rules file (`anonymize.yaml` is gitignored). |
-| `role-bootstrap.sql` | PG Phase A — creates the `mcp_ro` role (the real boundary). |
+| `anonymize.example.yaml` | Template for the SECRET rules file (`anonymize.yaml` is gitignored). WB keywords. |
+| `anonymize-ozon.example.yaml` | Same template for Ozon: mentions poncho-oz exposure surfaces (`raw.ozon_certification_brand.brand_name`, etc.). WB and Ozon may share one filled-in file or use separate ones. |
+| `role-bootstrap.sql` | PG Phase A — creates the `mcp_ro` role for WB databases (the real boundary). |
+| `role-bootstrap-ozon.sql` | PG Phase A for Ozon — creates/updates `arm_ai_ro` across five layer schemas (`raw`/`analytics`/`recs`/`cfg`/`ops`). Role may already exist from poncho-ai prod. |
 | `role-bootstrap-layers.sql` | PG Phase B placeholder (`analytical`/`recommendation` schemas don't exist yet — intentionally inert). |
 | `role-bootstrap-mssql.sql` | MSSQL role posture: DOCUMENTATION/VERIFICATION only (`ai_reader` already exists on the DWH; records the intended grants + read-only verification queries). |
 | `mcp-pg-readonly-run.sh` | Secret wrapper installed at `~/bin/mcp-pg-readonly-run`; sources `~/.config/mcp-pg-readonly/env` (path overridable via `MCP_PG_SECRETS`), then execs the binary. Unix launcher. |
+| `mcp-ozon-readonly-run.sh` | Ozon Unix wrapper: sources `~/.config/mcp-ozon-readonly/env` (override `MCP_OZON_SECRETS`), execs `mcp-ozon-readonly`. |
 | `mcp-pg-readonly-run.cmd` | Windows equivalent of `.sh`. Sources `%USERPROFILE%\.config\mcp-pg-readonly\env.cmd` (note: `.cmd` ext, `set` syntax — NOT `export`), then execs `mcp-pg-readonly.exe`. Same `MCP_PG_SECRETS` override. |
+| `mcp-ozon-readonly-run.cmd` | Ozon Windows wrapper: sources `%USERPROFILE%\.config\mcp-ozon-readonly\env.cmd`, override `MCP_OZON_SECRETS`. |
 | `mcp-pg-readonly-run-vps.cmd` | Shared-VPS variant (multi-analyst, DEPLOY-WINDOWS.md §7.1): exe in `%PUBLIC%\bin` (override `MCP_PG_BIN`), secrets default to `E:\ARM_AI\.config\mcp-pg-readonly\env.cmd` and PGHOST/PGPORT default to the deployment endpoint (`10.120.24.155:5432`) so bare-console runs work. Installed as `C:\Users\Public\bin\mcp-pg-readonly-run.cmd`. |
+| `mcp-ozon-readonly-run-vps.cmd` | Ozon shared-VPS wrapper: exe `%PUBLIC%\bin\mcp-ozon-readonly.exe` (override `MCP_OZON_BIN`), secrets `E:\ARM_AI\.config\mcp-ozon-readonly\env.cmd` (override `MCP_OZON_SECRETS`), PGHOST/PGPORT default to `10.120.24.155:5432`. |
 | `mcp-mssql-readonly-run.cmd` | MSSQL shared-VPS wrapper: exe `%PUBLIC%\bin\mcp-mssql-readonly.exe` (override `MCP_MSSQL_BIN`), secrets default `E:\ARM_AI\.config\mcp-mssql-readonly\env.cmd` (`set MSSQL_AI_PWD=…`; override `MCP_MSSQL_SECRETS`), MSSQL_HOST/MSSQL_PORT default to the DWH endpoint (`10.120.11.233:1433`). Installed as `C:\Users\Public\bin\mcp-mssql-readonly-run.cmd`. |
 | `zcode-workspace-config.example.json` | Template for the ANALYSTS' project `.zcode/config.json` (workspace scope: committed to their repo, auto-connects for everyone). Real host/role, no secrets. |
 | `.gitattributes` | CRLF hygiene: `*.cmd`/`*.bat` forced to CRLF (cmd breaks on LF), everything else LF, `*.exe` binary. |
