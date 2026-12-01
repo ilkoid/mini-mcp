@@ -7,7 +7,9 @@
 .env.*
 
 # Anonymization rules — the filled-in copy contains the keywords being hidden
-anonymize.yaml
+# (any per-server variant: anonymize-ozon.yaml etc.; example templates stay trackable)
+anonymize*.yaml
+!anonymize*.example.yaml
 
 # Editor / OS noise
 .DS_Store
