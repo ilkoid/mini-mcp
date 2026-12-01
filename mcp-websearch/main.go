@@ -40,8 +40,9 @@ const defaultHTTPTimeout = 20 * time.Second
 
 // version is the server (and bridge /health) version. 0.2.0 = level 4:
 // the real-browser bridge (bridge.go + extension/) on top of web_search and
-// read_url.
-const version = "0.2.0"
+// read_url. 0.2.1 = bridge_status fix: a client relays the owner's
+// /api/status instead of reporting its own zero-clock "offline".
+const version = "0.2.1"
 
 func main() {
 	log.SetFlags(0)
@@ -158,7 +159,7 @@ func runSelftestBridge() int {
 	info := bridged.statusInfo()
 	fmt.Fprintf(os.Stderr, "bridge: addr=%s role=%s token=%s\n", info["addr"], info["role"], info["token_file"])
 	if errS, ok := info["error"]; ok {
-		fmt.Fprintf(os.Stderr, "FAIL: bridge election: %v\n", errS)
+		fmt.Fprintf(os.Stderr, "FAIL: bridge status: %v\n", errS)
 		return 1
 	}
 	// grace: a FRESH owner is invisible to the extension until its reconnect
@@ -169,6 +170,12 @@ func runSelftestBridge() int {
 		info = bridged.statusInfo()
 		ext, _ = info["extension"].(string)
 		fmt.Fprintf(os.Stderr, "bridge: waiting for the extension… %ds (state: %v)\n", i+1, ext)
+	}
+	// a relay failure mid-grace (owner died, re-election failed) must not
+	// masquerade as "extension offline" — check the error before the verdict
+	if errS, ok := info["error"]; ok {
+		fmt.Fprintf(os.Stderr, "FAIL: bridge status: %v\n", errS)
+		return 1
 	}
 	switch ext {
 	case "online":

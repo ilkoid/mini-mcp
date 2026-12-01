@@ -119,7 +119,9 @@ go build -o ~/bin/mcp-websearch .      # сборка + установка
   вкладке, JS исполняется как у пользователя, возврат
   `{final_url, title, text}`. Нужно для JS-витрин (Ozon-поиск, каталоги).
 - **`bridge_status()`** — диагностика: роль (owner/client), живость
-  расширения (`online` / `auth_failing` = токен не тот / `offline`).
+  расширения (`online` / `auth_failing` = токен не тот / `offline`);
+  в роли client состояние хаба ретранслируется от владельца (`via=owner`)
+  — локальные нули клиента всегда говорили бы «offline» (фикс 01.12.2026).
 
 Требует установленного расширения (`mcp-websearch/extension/` — установка в
 `extension/README.md`): Edge/Chrome «Load unpacked», токен из

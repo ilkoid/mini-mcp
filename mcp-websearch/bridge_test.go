@@ -393,6 +393,72 @@ func TestBridgeFlowElectionsAPI(t *testing.T) {
 	}
 }
 
+// TestStatusInfoClientRelaysOwner: extension liveness and the effective
+// flags live in the OWNER's memory — a client's statusInfo must relay them
+// via GET /api/status (its own zero clocks would always read "offline";
+// the 2026-12-01 misreport). Also covers the takeover retry: the owner
+// dies → the client's next statusInfo re-elects and reports its OWN
+// fresh-owner state.
+func TestStatusInfoClientRelaysOwner(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	const ownerInterval = 33 * time.Millisecond
+
+	// owner: auto-start armed + its own pace — the client must see THESE,
+	// not its own (different) flags
+	a := newTestBridge(t, "127.0.0.1:0", tokenFile, ownerInterval, time.Second)
+	a.autoStart = true
+	if err := a.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	defer a.close()
+
+	// fresh owner, no polls yet → its own status is offline
+	if info := a.statusInfo(); info["extension"] != "offline" {
+		t.Fatalf("fresh owner extension = %v, want offline", info["extension"])
+	}
+
+	// simulate the extension's /job poll (what background.js does ~1/s)
+	req, _ := http.NewRequest(http.MethodGet, "http://"+a.addr+"/job", nil)
+	req.Header.Set("X-Bridge-Token", a.token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+
+	// client on the same port with DIFFERENT flags (auto-start off, other
+	// pace): role stays client, hub truth comes relayed from the owner
+	b := newTestBridge(t, a.addr, tokenFile, 44*time.Millisecond, time.Second)
+	info := b.statusInfo()
+	if info["role"] != "client" || info["via"] != "owner" {
+		t.Fatalf("client status role/via = %v/%v, want client/owner", info["role"], info["via"])
+	}
+	if info["extension"] != "online" {
+		t.Fatalf("client-relayed extension = %v, want online (only the owner sees the polls)", info["extension"])
+	}
+	if info["auto_start"] != true {
+		t.Fatalf("client-relayed auto_start = %v, want true (the owner's flag)", info["auto_start"])
+	}
+	if ms, ok := info["min_interval_ms"].(float64); !ok || ms != float64(ownerInterval.Milliseconds()) {
+		t.Fatalf("client-relayed min_interval_ms = %v, want %d (the owner's pace)", info["min_interval_ms"], ownerInterval.Milliseconds())
+	}
+
+	// owner dies → the client's statusInfo takes over (re-elect + own state;
+	// fresh owner reads offline until the extension reconnects)
+	a.close()
+	info = b.statusInfo()
+	if info["role"] != "owner" || info["via"] != nil {
+		t.Fatalf("post-takeover status role/via = %v/%v, want owner/<absent>", info["role"], info["via"])
+	}
+	if info["extension"] != "offline" {
+		t.Fatalf("post-takeover extension = %v, want offline (fresh owner)", info["extension"])
+	}
+	if _, hasErr := info["error"]; hasErr {
+		t.Fatalf("post-takeover status must not carry an error, got %v", info["error"])
+	}
+	b.close()
+}
+
 // TestBridgeTimeoutFreesSlot: extension offline → dispatch fails after
 // jobTimeout AND the slot is freed (the next offer is not stuck busy).
 func TestBridgeTimeoutFreesSlot(t *testing.T) {

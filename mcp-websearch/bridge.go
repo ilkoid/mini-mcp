@@ -192,8 +192,8 @@ type bridge struct {
 	role     bridgeRole
 	mb       *mailbox // owner only
 	srv      *http.Server
-	httpCli  *http.Client // /api calls (client role); timeout > owner's worst case
-	probeCli *http.Client // /health probes, short timeout
+	httpCli  *http.Client // /api job calls (client role); timeout > owner's worst case
+	probeCli *http.Client // /health + /api/status probes, short timeout
 
 	mu               sync.Mutex // guards lastIssue/lastPoll (roles are stdio-serial)
 	lastIssue        time.Time  // earliest permitted next-issue moment (throttle debt)
@@ -563,14 +563,55 @@ func (b *bridge) clientDispatch(j *Job) (*Result, error) {
 	}
 }
 
-// statusInfo feeds the bridge_status tool: role, address, token file and
-// extension liveness. "online" = authenticated poll in the last 5s;
-// "auth_failing" = something polls but the token is wrong (extension is
-// loaded, its options need the right token); "offline" = no polls at all.
-// A FRESH owner starts as offline for up to ~5s — the extension's reconnect
-// backoff; callers that need a verdict should re-check or wait (see
+// statusInfo feeds the bridge_status tool (plus --selftest-bridge and the
+// one-shot modes): role, address, token file and extension liveness.
+// "online" = authenticated poll in the last 5s; "auth_failing" = something
+// polls but the token is wrong (extension is loaded, its options need the
+// right token); "offline" = no polls at all. The liveness clocks live in
+// the OWNER's memory (only its /job and /result handlers see the polls), so
+// a CLIENT cannot compute them locally — its zero clocks would always read
+// "offline" (the 2026-12-01 misreport). Instead the client relays the
+// owner's GET /api/status answer, marked via=owner with role kept as THIS
+// process's stance; the effective flags (auto_start, pacing) come from the
+// owner too, since they are what actually governs the hub. A FRESH owner
+// starts as offline for up to ~5s — the extension's reconnect backoff;
+// callers that need a verdict should re-check or wait (see
 // runSelftestBridge's grace loop).
 func (b *bridge) statusInfo() map[string]any {
+	if err := b.ensure(); err != nil {
+		return b.localStatus(err)
+	}
+	if b.role != bridgeClient {
+		return b.localStatus(nil)
+	}
+	owner, err := b.ownerStatus()
+	if errors.Is(err, errOwnerGone) {
+		// the owner died between ensure() and the status call — re-elect
+		// and try once more, the same takeover path dispatch uses
+		log.Printf("bridge: owner unreachable (%v) — re-electing", err)
+		b.resetToIdle()
+		if err2 := b.ensure(); err2 != nil {
+			return b.localStatus(err2)
+		}
+		if b.role == bridgeOwner {
+			return b.localStatus(nil) // we took over — report our own state
+		}
+		owner, err = b.ownerStatus()
+	}
+	if err != nil {
+		return b.localStatus(err)
+	}
+	owner["via"] = "owner"   // hub truth relayed from the owner process…
+	owner["role"] = "client" // …but THIS process's stance stays client
+	return owner
+}
+
+// localStatus is the process-own snapshot: identity fields, role, err as
+// info["error"], and — for an OWNER — extension liveness from the local
+// poll clocks. A client has no local liveness signal (its clocks are only
+// ever written by owner handlers), so client statuses come relayed from
+// the owner instead — see statusInfo.
+func (b *bridge) localStatus(err error) map[string]any {
 	info := map[string]any{
 		"version":         version,
 		"addr":            b.addr,
@@ -578,12 +619,15 @@ func (b *bridge) statusInfo() map[string]any {
 		"min_interval_ms": b.minInterval.Milliseconds(),
 		"job_timeout_ms":  b.jobTimeout.Milliseconds(),
 		"auto_start":      b.autoStart,
+		"role":            b.role.String(),
 	}
-	if err := b.ensure(); err != nil {
+	if err != nil {
 		info["error"] = err.Error()
 		return info
 	}
-	info["role"] = b.role.String()
+	if b.role != bridgeOwner {
+		return info // no local liveness to report
+	}
 	b.mu.Lock()
 	last, lastFail := b.lastPoll, b.lastAuthFail
 	b.mu.Unlock()
@@ -596,6 +640,37 @@ func (b *bridge) statusInfo() map[string]any {
 		info["extension"] = "offline"
 	}
 	return info
+}
+
+// ownerStatus fetches the owner's GET /api/status (token-authenticated,
+// probe-sized timeout — the owner answers from memory, no mailbox wait) and
+// decodes its statusInfo map: the hub-truth fields a client cannot compute
+// locally. Transport failures are wrapped in errOwnerGone (the owner may
+// have died — the caller re-elects); token rejection and other HTTP
+// failures are plain errors.
+func (b *bridge) ownerStatus() (map[string]any, error) {
+	req, err := http.NewRequest(http.MethodGet, "http://"+b.addr+"/api/status", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("X-Bridge-Token", b.token)
+	resp, err := b.probeCli.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errOwnerGone, err)
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		var m map[string]any
+		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&m); err != nil {
+			return nil, fmt.Errorf("malformed owner status: %w", err)
+		}
+		return m, nil
+	case http.StatusUnauthorized:
+		return nil, fmt.Errorf("owner rejected the token — is %s shared between both mcp-websearch processes?", b.tokenFile)
+	default:
+		return nil, fmt.Errorf("owner answered HTTP %d", resp.StatusCode)
+	}
 }
 
 // writeJSON is the bridge endpoints' responder (NOT for MCP results).
@@ -641,7 +716,7 @@ func (b *bridge) touchPoll() {
 //	GET  /health       — election probe (token required)
 //	POST /api/fetch    — client processes: {url, raw}   → Result | 503 busy
 //	POST /api/tab      — client processes: {url, wait_ms} → same
-//	GET  /api/status   — client-facing diagnostics
+//	GET  /api/status   — client processes: relayed hub diagnostics (statusInfo)
 func (b *bridge) ownerMux() *http.ServeMux {
 	mux := http.NewServeMux()
 
