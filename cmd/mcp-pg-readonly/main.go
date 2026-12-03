@@ -53,7 +53,7 @@ const (
 	defaultUser    = "mcp_ro"
 	defaultPwdEnv  = "PG_RO_PWD" // distinct from PG_PWD (admin/app downloaders)
 	defaultSSLMode = "disable"
-	serverVersion  = "0.3.0"
+	serverVersion  = "0.3.1"
 )
 
 // defaultAnonConfig is <home>\.config\mcp-pg-readonly\anonymize.yaml — the
