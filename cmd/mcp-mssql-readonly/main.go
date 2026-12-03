@@ -55,7 +55,7 @@ const (
 	defaultUser    = "ai_reader"
 	defaultPwdEnv  = "MSSQL_AI_PWD"
 	defaultEncrypt = "disable"
-		serverVersion  = "0.2.0"
+	serverVersion  = "0.2.0"
 )
 
 // defaultAnonConfig is <home>\.config\mssql-mssql-readonly\anonymize.yaml.
@@ -77,13 +77,13 @@ func main() {
 	log.SetOutput(os.Stderr)
 
 	var (
-		database   = flag.String("database", "", "SQL Server database name (required; no silent default)")
-		user       = flag.String("user", defaultUser, "SQL Server user (default: ai_reader)")
-		pwdEnvName = flag.String("password-env", defaultPwdEnv, "name of the env var holding the password (default: MSSQL_AI_PWD)")
-		selftest   = flag.Bool("selftest", false, "connect as the role, verify SELECT works and writes are rejected CLIENT-SIDE (no write is ever sent), then exit (prints to stderr)")
-		anonConfig = flag.String("anon-config", defaultAnonConfig(), "path to the anonymization rules YAML (required, fail-closed; the file is a SECRET — it contains the keywords being hidden)")
+		database       = flag.String("database", "", "SQL Server database name (required; no silent default)")
+		user           = flag.String("user", defaultUser, "SQL Server user (default: ai_reader)")
+		pwdEnvName     = flag.String("password-env", defaultPwdEnv, "name of the env var holding the password (default: MSSQL_AI_PWD)")
+		selftest       = flag.Bool("selftest", false, "connect as the role, verify SELECT works and writes are rejected CLIENT-SIDE (no write is ever sent), then exit (prints to stderr)")
+		anonConfig     = flag.String("anon-config", defaultAnonConfig(), "path to the anonymization rules YAML (required, fail-closed; the file is a SECRET — it contains the keywords being hidden)")
 		denyTablesFile = flag.String("deny-tables-file", "", "path to a table deny-list file (one table identifier per line, '#' comments). Tables listed there can NEVER be read through this server — e.g. payroll/HR registers. When the flag is given the file MUST exist (fail-closed); when it is omitted no table-level deny-list applies.")
-		encrypt    = flag.String("encrypt", envOr("MSSQL_ENCRYPT", defaultEncrypt), "TDS encryption: disable | false | true | strict (default: disable)")
+		encrypt        = flag.String("encrypt", envOr("MSSQL_ENCRYPT", defaultEncrypt), "TDS encryption: disable | false | true | strict (default: disable)")
 		// Timeouts. Defaults live in the mssql package; flags override per
 		// server entry via config.json args.
 		stmtTimeoutFlag  = flag.Duration("statement-timeout", mssql.StatementTimeout, "per-statement context timeout, cancels the in-flight query first (default: 2m)")
@@ -120,7 +120,8 @@ func main() {
 			os.Exit(2)
 		}
 		mssql.DeniedTables = denied
-		fmt.Fprintf(os.Stderr, "deny-list: %d table(s) blocked from %s\n", len(denied), *denyTablesFile)
+		mssql.DenyListPath = *denyTablesFile
+		fmt.Fprintf(os.Stderr, "deny-list: %d table(s) blocked from %s (reloaded on change)\n", len(denied), *denyTablesFile)
 	}
 
 	if *database == "" {

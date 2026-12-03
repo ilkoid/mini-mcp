@@ -24,11 +24,72 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"time"
 )
 
 // DeniedTables is the process-wide list of denied table identifiers.
 // nil or empty = no deny-list configured (unit tests default).
 var DeniedTables []string
+
+// DenyListPath is the policy file the server reloads from disk. The policy is
+// re-read whenever the file changes, so an updated deny-list takes effect for
+// ALREADY RUNNING sessions instead of only after a restart (the file is the
+// policy; a stale in-memory copy would silently keep serving tables that the
+// owner has just closed).
+var DenyListPath string
+
+var (
+	denyMu       sync.RWMutex
+	denyModTime  time.Time
+	denyModSize  int64
+	denyLoadOnce bool
+)
+
+// ReloadDenyListIfChanged re-reads the policy file when it changed on disk and
+// swaps the in-memory list. Best effort: a failed read keeps the previous
+// list (fail-secure: the process does not silently drop the protection).
+func ReloadDenyListIfChanged() {
+	if DenyListPath == "" {
+		return
+	}
+	info, err := os.Stat(DenyListPath)
+	if err != nil {
+		return
+	}
+	denyMu.RLock()
+	unchanged := denyLoadOnce && info.ModTime().Equal(denyModTime) && info.Size() == denyModSize
+	denyMu.RUnlock()
+	if unchanged {
+		return
+	}
+	tables, err := LoadDeniedTables(DenyListPath)
+	if err != nil {
+		return
+	}
+	denyMu.Lock()
+	DeniedTables = tables
+	denyModTime = info.ModTime()
+	denyModSize = info.Size()
+	denyLoadOnce = true
+	denyMu.Unlock()
+}
+
+// snapshot returns the current deny-list under the lock.
+func snapshot() []string {
+	denyMu.RLock()
+	defer denyMu.RUnlock()
+	out := make([]string, len(DeniedTables))
+	copy(out, DeniedTables)
+	return out
+}
+
+// DeniedCount returns the size of the current deny-list.
+func DeniedCount() int {
+	denyMu.RLock()
+	defer denyMu.RUnlock()
+	return len(DeniedTables)
+}
 
 // LoadDeniedTables reads a deny-list file: one table identifier per line,
 // blank lines and lines starting with '#' are ignored. An empty file is a
@@ -59,7 +120,7 @@ func LoadDeniedTables(path string) ([]string, error) {
 // IsDeniedTable reports whether the table identifier is on the deny-list
 // (case-insensitive, exact match of the identifier itself).
 func IsDeniedTable(name string) bool {
-	for _, t := range DeniedTables {
+	for _, t := range snapshot() {
 		if strings.EqualFold(t, name) {
 			return true
 		}
@@ -71,11 +132,13 @@ func IsDeniedTable(name string) bool {
 // in the SQL text or in a string bind argument. It runs BEFORE the statement
 // is sent to the server, so the rows never leave the database.
 func CheckDeniedTables(sql string, args []any) error {
-	if len(DeniedTables) == 0 {
+	ReloadDenyListIfChanged()
+	tables := snapshot()
+	if len(tables) == 0 {
 		return nil
 	}
 	lowerSQL := strings.ToLower(sql)
-	for _, t := range DeniedTables {
+	for _, t := range tables {
 		if strings.Contains(lowerSQL, strings.ToLower(t)) {
 			return deniedTableError(t)
 		}
@@ -86,7 +149,7 @@ func CheckDeniedTables(sql string, args []any) error {
 			continue
 		}
 		lowerArg := strings.ToLower(s)
-		for _, t := range DeniedTables {
+		for _, t := range tables {
 			// Containment, not equality: describe_table passes a
 			// schema-qualified name ("dbo._AccumRg39697") as a bind arg.
 			if strings.Contains(lowerArg, strings.ToLower(t)) {
@@ -100,15 +163,21 @@ func CheckDeniedTables(sql string, args []any) error {
 // FilterDeniedRows removes rows whose value in the given column matches a
 // denied table identifier (used by list_tables to hide the metadata itself).
 func FilterDeniedRows(rows [][]any, column int) [][]any {
-	if len(DeniedTables) == 0 || column < 0 {
+	tables := snapshot()
+	if len(tables) == 0 || column < 0 {
 		return rows
 	}
 	out := make([][]any, 0, len(rows))
 	for _, row := range rows {
 		denied := false
 		if column < len(row) {
-			if s, ok := row[column].(string); ok && IsDeniedTable(s) {
-				denied = true
+			if s, ok := row[column].(string); ok {
+				for _, t := range tables {
+					if strings.EqualFold(s, t) {
+						denied = true
+						break
+					}
+				}
 			}
 		}
 		if !denied {

@@ -122,7 +122,7 @@ func RegisterTools(s *mcp.Server, db *sql.DB, role, pwdEnv string) {
 		// Denied tables are hidden from the metadata listing too: the names
 		// are policy, not data, but there is no reason to advertise them to
 		// an agent that must not read them.
-		if len(DeniedTables) > 0 {
+		if DeniedCount() > 0 {
 			if idx := columnIndex(res.Columns, "name"); idx >= 0 {
 				filtered := FilterDeniedRows(res.Rows, idx)
 				res.Rows = filtered
@@ -167,7 +167,8 @@ func columnIndex(columns []string, name string) int {
 
 // resultJSON marshals a *Result into a CallToolResult with a single text
 // content block carrying the JSON envelope.
-func resultJSON(res *Result) (*mcp.CallToolResult, any, error) {	b, err := json.Marshal(res)
+func resultJSON(res *Result) (*mcp.CallToolResult, any, error) {
+	b, err := json.Marshal(res)
 	if err != nil {
 		var r mcp.CallToolResult
 		r.SetError(err)

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func withDenied(t *testing.T, tables ...string) {
@@ -96,5 +97,49 @@ func TestIsDeniedTable(t *testing.T) {
 	}
 	if IsDeniedTable("_Document39573") {
 		t.Fatal("unexpected match")
+	}
+}
+
+func TestReloadDenyListIfChanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "deny.txt")
+	if err := os.WriteFile(path, []byte("_OldTable\n"), 0o600); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	prevPath := DenyListPath
+	prevTables := DeniedTables
+	DenyListPath = path
+	t.Cleanup(func() {
+		DenyListPath = prevPath
+		DeniedTables = prevTables
+		denyMu.Lock()
+		denyLoadOnce = false
+		denyMu.Unlock()
+	})
+
+	ReloadDenyListIfChanged()
+	if !IsDeniedTable("_OldTable") {
+		t.Fatal("expected the initial list to be loaded")
+	}
+	if err := CheckDeniedTables("SELECT * FROM _OldTable", nil); err == nil {
+		t.Fatal("expected the initial list to deny the table")
+	}
+
+	// The policy changes on disk: the NEXT check must see it, without a restart.
+	if err := os.WriteFile(path, []byte("_OldTable\n_NewTable\n"), 0o600); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	// ModTime granularity can hide a fast rewrite - force a distinct stamp.
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(path, future, future); err != nil {
+		t.Fatalf("chtimes: %v", err)
+	}
+
+	if err := CheckDeniedTables("SELECT * FROM _NewTable", nil); err == nil {
+		t.Fatal("expected the reloaded list to deny the new table")
+	}
+	if err := CheckDeniedTables("SELECT * FROM _OldTable", nil); err == nil {
+		t.Fatal("expected the reloaded list to keep denying the old table")
 	}
 }
