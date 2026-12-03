@@ -43,8 +43,8 @@ type listTablesInput struct {
 
 // describeTableInput is the input for pg_describe_table.
 type describeTableInput struct {
-	Schema string `json:"schema,omitempty" jsonschema:"schema name (default: public)"`
-	Table  string `json:"table" jsonschema:"table name to describe"`
+	Schema string `json:"schema,omitempty" jsonschema:"optional schema; a schema-qualified table name (schema.table) takes precedence"`
+	Table  string `json:"table" jsonschema:"table name to describe; may be schema-qualified (e.g. raw.ozon_product)"`
 }
 
 // prodDatabaseSuffix is what marks a database name as production
@@ -179,16 +179,25 @@ func RegisterTools(s *mcp.Server, pool *pgxpool.Pool, role, pwdEnv, database, ho
 		Description: "Describe a PostgreSQL table: columns (name, type, nullable, default), primary/unique constraints, and indexes. Returns an object {schema, table, columns, constraints, indexes}.",
 		Annotations: readOnlyAnnotations,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in describeTableInput) (*mcp.CallToolResult, any, error) {
-		schema := in.Schema
-		if schema == "" {
-			schema = "public"
-		}
 		if in.Table == "" {
 			return toolErr(fmt.Errorf("table is required"))
 		}
-		out, err := DescribeTable(ctx, pool, schema, in.Table)
+		schema, table := resolveDescribeTarget(in.Schema, in.Table, defaultSchema)
+		if schema == "" {
+			// Layered servers pass defaultSchema="" (all schemas): resolve an
+			// unqualified name through the catalog so the agent can pass the
+			// exact table name ozon_list_tables just showed it.
+			var lerr error
+			schema, lerr = lookupTableSchema(ctx, pool, table)
+			if lerr != nil {
+				return toolErr(fmt.Errorf("%v (use %s_list_tables to discover tables)", lerr, toolPrefix))
+			}
+		}
+		out, err := DescribeTable(ctx, pool, schema, table)
 		if err != nil {
-			return toolErr(err)
+			// DescribeTable doesn't know the tool prefix; rewrap so the
+			// discovery hint names the right tool for this server.
+			return toolErr(fmt.Errorf("%v (use %s_list_tables to discover tables)", err, toolPrefix))
 		}
 		b, err := json.Marshal(out)
 		if err != nil {
@@ -242,6 +251,54 @@ type tableIndex struct {
 	Def    string `json:"definition"`
 }
 
+// resolveDescribeTarget applies describe_table's schema policy (issue #1):
+// a schema-qualified table name (schema.table) wins over the schema
+// argument, an explicit schema argument wins over the server default, and
+// the default comes from RegisterTools's defaultSchema ("public" for the
+// flat WB server, "" = all schemas for layered servers like Ozon). An empty
+// result schema tells the caller to resolve the name via lookupTableSchema.
+func resolveDescribeTarget(schemaArg, tableArg, defaultSchema string) (schema, table string) {
+	if before, after, ok := strings.Cut(tableArg, "."); ok && before != "" && after != "" {
+		return before, after
+	}
+	if schemaArg != "" {
+		return schemaArg, tableArg
+	}
+	return defaultSchema, tableArg
+}
+
+// lookupTableSchema resolves an unqualified table name across non-system
+// schemas: exactly one match → its schema; zero → a not-found error; more
+// than one → an ambiguity error listing the candidates (the caller then
+// qualifies the name). Only schemas the role can see are returned — the
+// catalog is permission-aware, so this doubles as an existence check.
+func lookupTableSchema(ctx context.Context, pool *pgxpool.Pool, table string) (string, error) {
+	res, err := RunReadOnly(ctx, pool, `
+		SELECT table_schema FROM information_schema.tables
+		WHERE table_name = $1
+		  AND table_schema NOT IN ('pg_catalog', 'information_schema')
+		ORDER BY 1`, []any{table})
+	if err != nil {
+		return "", fmt.Errorf("schema lookup: %w", err)
+	}
+	var schemas []string
+	for _, row := range res.Rows {
+		if len(row) > 0 {
+			if s, ok := row[0].(string); ok {
+				schemas = append(schemas, s)
+			}
+		}
+	}
+	switch len(schemas) {
+	case 1:
+		return schemas[0], nil
+	case 0:
+		return "", fmt.Errorf("table %q not found in any schema", table)
+	default:
+		return "", fmt.Errorf("table name %q is ambiguous: exists in schemas %s — qualify it as schema.table", table, strings.Join(schemas, ", "))
+	}
+}
+
 // DescribeTable runs the three small catalog queries that back
 // pg_describe_table. Each runs in its own read-only transaction (they're
 // independent), so a failure in one still leaves the others readable.
@@ -260,8 +317,9 @@ func DescribeTable(ctx context.Context, pool *pgxpool.Pool, schema, table string
 	}
 	if colRes.RowCount == 0 {
 		// PG tables always have ≥1 column; zero rows here means the table
-		// doesn't exist (or isn't visible to mcp_ro).
-		return nil, fmt.Errorf("table %q not found in schema %q (use pg_list_tables to discover tables)", table, schema)
+		// doesn't exist (or isn't visible to the role). The discovery hint is
+		// appended by the caller, which knows the tool prefix.
+		return nil, fmt.Errorf("table %q not found in schema %q", table, schema)
 	}
 	for _, row := range colRes.Rows {
 		c := tableColumn{}

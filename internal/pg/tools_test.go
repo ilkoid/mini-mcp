@@ -169,3 +169,34 @@ func TestIsProdDatabase(t *testing.T) {
 		}
 	}
 }
+
+// TestResolveDescribeTarget covers describe_table's schema policy (issue #1):
+// the schema-qualified table name wins over the schema argument, an explicit
+// schema argument wins over the server default, and an empty result schema
+// (layered servers, defaultSchema="") signals "resolve via lookupTableSchema".
+func TestResolveDescribeTarget(t *testing.T) {
+	cases := []struct {
+		name                       string
+		schemaArg, tableArg, deflt string
+		wantSchema, wantTable      string
+	}{
+		{"qualified beats empty schema", "", "raw.ozon_product", "", "raw", "ozon_product"},
+		{"qualified beats explicit schema (issue case C)", "raw", "raw.ozon_product", "", "raw", "ozon_product"},
+		{"qualified with default present", "", "analytics.ozon_sales_daily", "public", "analytics", "ozon_sales_daily"},
+		{"explicit schema, flat default", "raw", "ozon_product", "public", "raw", "ozon_product"},
+		{"no schema arg, flat default (WB behavior kept)", "", "nm_remains", "public", "public", "nm_remains"},
+		{"no schema arg, layered default → resolve via catalog", "", "ozon_product", "", "", "ozon_product"},
+		{"dotted tail stays one name (a.b.c → schema a, table b.c)", "", "a.b.c", "", "a", "b.c"},
+		{"leading dot is not a qualifier", "", ".ozon_product", "public", "public", ".ozon_product"},
+		{"trailing dot is not a qualifier", "", "ozon_product.", "public", "public", "ozon_product."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotSchema, gotTable := resolveDescribeTarget(tc.schemaArg, tc.tableArg, tc.deflt)
+			if gotSchema != tc.wantSchema || gotTable != tc.wantTable {
+				t.Fatalf("resolveDescribeTarget(%q, %q, %q) = (%q, %q), want (%q, %q)",
+					tc.schemaArg, tc.tableArg, tc.deflt, gotSchema, gotTable, tc.wantSchema, tc.wantTable)
+			}
+		})
+	}
+}
