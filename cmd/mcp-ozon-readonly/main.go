@@ -70,8 +70,9 @@ func defaultAnonConfig() string {
 
 // extraContext is the Ozon-specific sentence injected into the
 // ozon_readonly_query description. It documents the five layer schemas and the
-// ozon_ table-prefix convention (poncho-oz db-layers.md).
-const extraContext = "Data is organized in layer schemas: raw (source data from Ozon API), analytics (derived), recs (recommendations), cfg (configuration), ops (operational). All tables use the ozon_ prefix with schema-qualified names (raw.ozon_catalog, analytics.ozon_daily_sales). Discover available tables with ozon_list_tables — never guess schema or table names."
+// ozon_ table-prefix convention (poncho-oz db-layers.md). Table examples are
+// REAL prod table names (issue #1: fictional examples misled agents).
+const extraContext = "Data is organized in layer schemas: raw (source data from Ozon API), analytics (derived), recs (recommendations), cfg (configuration), ops (operational). All tables use the ozon_ prefix with schema-qualified names (raw.ozon_product, analytics.ozon_sales_daily). ozon_describe_table accepts names either qualified (raw.ozon_product) or with a separate schema argument. Discover available tables with ozon_list_tables — never guess schema or table names."
 
 func main() {
 	log.SetFlags(0)
