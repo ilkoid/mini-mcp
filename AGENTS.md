@@ -378,8 +378,10 @@ Rules for editing bridge code:
    the code it actually runs in every poll (`X-Bridge-Ext-Version`), and
    `bridge_status` surfaces it as `extension_version` — that is the check for
    "the browser is running the code we just deployed". An extension loaded
-   BEFORE 0.2.2 has no auto-reload logic: one manual Reload in
-   `edge://extensions` is needed once, then updates are automatic.
+   BEFORE 0.2.2 has no auto-reload logic: it needs a **browser restart**
+   (verified on Chrome 155: the «Reload» button re-reads the manifest but
+   keeps the cached MV3 service-worker script), and from then on updates are
+   automatic.
 
 ## Cross-platform (Unix ↔ Windows)
 
