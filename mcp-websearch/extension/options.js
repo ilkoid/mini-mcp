@@ -1,15 +1,48 @@
 // options.js — настройка моста: токен + порт (chrome.storage.local).
+// Автоматическая настройка (config.json рядом с манифестом) имеет приоритет:
+// если установщик положил файл, ручные значения переопределяются им.
 const $ = (id) => document.getElementById(id);
 const msg = (text, cls) => {
   const m = $("msg");
   m.textContent = text;
   m.className = cls; // ok | err
 };
+const EXT_VERSION = (chrome.runtime.getManifest().version || "").trim();
+
+async function readConfigFile() {
+  try {
+    const resp = await fetch(`${chrome.runtime.getURL("config.json")}?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (!resp.ok) return null;
+    const j = await resp.json();
+    return j && typeof j === "object" ? j : null;
+  } catch {
+    return null;
+  }
+}
 
 async function load() {
   const got = await chrome.storage.local.get(["token", "port"]);
-  $("token").value = got.token || "";
-  $("port").value = Number(got.port) || 8765;
+  const file = await readConfigFile();
+  const fileToken = ((file && file.token) || "").trim();
+  const filePort = Number(file && file.port) || 0;
+  $("token").value = fileToken || got.token || "";
+  $("port").value = filePort || Number(got.port) || 8765;
+
+  const target = ((file && file.version) || "").trim();
+  const state = $("state");
+  if (fileToken) {
+    state.textContent =
+      `Источник настройки: config.json (автоматический).` +
+      ` Загруженная версия расширения: ${EXT_VERSION}.` +
+      (target && target !== EXT_VERSION ? ` На диске: ${target} — расширение перезагрузится само.` : "");
+  } else {
+    state.textContent =
+      `Источник настройки: ручной (chrome.storage).` +
+      ` Загруженная версия расширения: ${EXT_VERSION}.` +
+      (target ? ` На диске: ${target} — нужна перезагрузка расширения.` : "");
+  }
 }
 
 $("save").onclick = async () => {

@@ -11,6 +11,9 @@
 anonymize*.yaml
 !anonymize*.example.yaml
 
+# Extension config written by the installer — holds the bridge token (SECRET)
+mcp-websearch/extension/config.json
+
 # Editor / OS noise
 .DS_Store
 *.swp

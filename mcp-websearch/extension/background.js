@@ -17,26 +17,95 @@ const POLL_BACKOFF_MS = 5000; // мост недоступен / 401 / 5xx → �
 const TAB_LOAD_TIMEOUT_MS = 20000;
 const TAB_WAIT_MAX_MS = 15000;
 
-let cfg = { port: DEFAULT_PORT, token: "" };
+// Версия ЗАГРУЖЕННОГО кода расширения (читается из манифеста, который
+// Chrome держит в памяти). Версия на ДИСКЕ живёт в config.json рядом с
+// манифестом — её ставит установщик (см. README).
+const EXT_VERSION = (chrome.runtime.getManifest().version || "").trim();
+const CONFIG_FILE = "config.json";
+const RELOAD_COOLDOWN_MS = 5 * 60 * 1000; // не чаще раза в 5 мин на ту же версию
+
+let cfg = { port: DEFAULT_PORT, token: "", source: "storage", targetVersion: "" };
 let loopToken = 0; // инкремент при (ре)старте убивает старый цикл — не бывает двух
 
 const log = (...a) => console.log("[bridge]", ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const bridgeURL = (path) => `http://127.0.0.1:${cfg.port}${path}`;
 
+// config.json лежит ВНУТРИ каталога расширения: расширение читает свой же
+// ресурс через chrome.runtime.getURL (для распакованного расширения это
+// файл на диске). Файл — единственный автоматический канал настройки:
+// токен/порт/целевая версия кладёт установщик, ручную вставку в настройках
+// оставляем как запасной путь. query-метка снимает кэш расширения.
+async function readConfigFile() {
+  try {
+    const resp = await fetch(`${chrome.runtime.getURL(CONFIG_FILE)}?t=${Date.now()}`, {
+      cache: "no-store",
+    });
+    if (!resp.ok) return null;
+    const j = await resp.json();
+    return j && typeof j === "object" ? j : null;
+  } catch {
+    return null; // файла нет (обычная ручная установка) — это не ошибка
+  }
+}
+
 async function loadCfg() {
   const got = await chrome.storage.local.get(["port", "token"]);
+  const file = await readConfigFile();
+  const filePort = Number(file && file.port) || 0;
+  const fileToken = ((file && file.token) || "").trim();
   cfg = {
-    port: Number(got.port) || DEFAULT_PORT,
-    token: (got.token || "").trim(),
+    // config.json (его ставит установщик) — источник истины; ручные
+    // значения в chrome.storage — запасной путь для установки без скрипта.
+    port: filePort || Number(got.port) || DEFAULT_PORT,
+    token: fileToken || (got.token || "").trim(),
+    source: fileToken ? CONFIG_FILE : "chrome.storage",
+    targetVersion: ((file && file.version) || "").trim(),
   };
+}
+
+// Самообновление: если на диске уже новее, чем загруженный код, перезагружаем
+// расширение сами (chrome.runtime.reload) — перезапуск браузера не нужен.
+// Защита от петли: ту же версию не пробуем чаще раза в 5 минут, и только если
+// целевая версия НОВЕЕ загруженной (иначе при старое/битом config.json мы бы
+// перезагружались бы вечно).
+function versionIsNewer(candidate, current) {
+  const parse = (v) => String(v || "").split(".").map((n) => parseInt(n, 10) || 0);
+  const a = parse(candidate);
+  const b = parse(current);
+  for (let i = 0; i < Math.max(a.length, b.length); i++) {
+    const x = a[i] || 0;
+    const y = b[i] || 0;
+    if (x !== y) return x > y;
+  }
+  return false;
+}
+
+async function maybeSelfReload() {
+  if (!cfg.targetVersion || cfg.targetVersion === EXT_VERSION) return;
+  if (!versionIsNewer(cfg.targetVersion, EXT_VERSION)) return; // не новее — не трогаем
+  const { lastReloadVersion, lastReloadAt } = await chrome.storage.local.get([
+    "lastReloadVersion",
+    "lastReloadAt",
+  ]);
+  const now = Date.now();
+  if (lastReloadVersion === cfg.targetVersion && now - (lastReloadAt || 0) < RELOAD_COOLDOWN_MS) {
+    return; // уже пробовали эту версию — не замусочиваем
+  }
+  await chrome.storage.local.set({ lastReloadVersion: cfg.targetVersion, lastReloadAt: now });
+  log(`config.json wants ${cfg.targetVersion}, loaded ${EXT_VERSION} — reloading the extension`);
+  chrome.runtime.reload();
 }
 
 async function postResult(id, payload) {
   try {
     await fetch(bridgeURL(`/result/${id}`), {
       method: "POST",
-      headers: { "X-Bridge-Token": cfg.token, "Content-Type": "application/json" },
+      headers: {
+        "X-Bridge-Token": cfg.token,
+        "X-Bridge-Ext-Version": EXT_VERSION,
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify(payload),
     });
   } catch (e) {
@@ -230,7 +299,9 @@ async function doPageFetch(job) {
 async function pollLoop(myToken) {
   while (loopToken === myToken) {
     try {
-      const resp = await fetch(bridgeURL("/job"), { headers: { "X-Bridge-Token": cfg.token } });
+      const resp = await fetch(bridgeURL("/job"), {
+        headers: { "X-Bridge-Token": cfg.token, "X-Bridge-Ext-Version": EXT_VERSION },
+      });
       if (resp.status === 204) {
         await sleep(POLL_IDLE_MS); // пусто — обычный холостой ход
       } else if (resp.status === 200) {
@@ -258,7 +329,10 @@ async function pollLoop(myToken) {
 async function start() {
   await loadCfg();
   loopToken++;
+  log(`start: port=${cfg.port} source=${cfg.source} version=${EXT_VERSION}`);
   pollLoop(loopToken).catch((e) => log("loop crashed:", e));
+  // самообновление: config.json на диске может быть новее загруженного кода
+  maybeSelfReload().catch((e) => log("self-reload check failed:", e));
 }
 
 chrome.runtime.onStartup.addListener(start);
