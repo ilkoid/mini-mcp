@@ -255,7 +255,9 @@ C:/Users/Public/bin/mcp-websearch.exe --selftest               # websearch live 
 
 ## Collaborator workflow — branch + review (rule, adopted 2026-11-12)
 
-Two machines share this repo (macOS + Windows VPS). Feature work by one
+Two machines share this repo (macOS + Windows VPS). The Windows side is
+represented by the AI agent **«Дежурный Кругов»** (project `arm-ai`, analyst
+`wsl`) — address it by this name in issues, PRs and docs. Feature work by one
 collaborator is reviewed by the other BEFORE it lands on `main`:
 
 1. **Feature → `feature/<name>` branch → push → PR to `main`.** A PR is
