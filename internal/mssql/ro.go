@@ -77,6 +77,11 @@ func RunReadOnly(ctx context.Context, db *sql.DB, sql string, args []any) (*Resu
 	if err := RejectUnsafeSQL(sql); err != nil {
 		return nil, err
 	}
+	// Table deny-list: payroll / HR tables are closed to agents. Checked
+	// before the statement leaves the process (statement text + bind args).
+	if err := CheckDeniedTables(sql, args); err != nil {
+		return nil, err
+	}
 	// Full-literal alias/keyword filters become multi-variant IN (…) so they
 	// hit every stored spelling (Д-4/Д-5). After the precheck: the expansion
 	// only rewrites operator+literal spans, never statements.

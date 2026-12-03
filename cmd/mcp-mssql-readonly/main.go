@@ -55,7 +55,7 @@ const (
 	defaultUser    = "ai_reader"
 	defaultPwdEnv  = "MSSQL_AI_PWD"
 	defaultEncrypt = "disable"
-	serverVersion  = "0.1.1"
+	serverVersion  = "0.2.0"
 )
 
 // defaultAnonConfig is <home>\.config\mssql-mssql-readonly\anonymize.yaml.
@@ -77,12 +77,13 @@ func main() {
 	log.SetOutput(os.Stderr)
 
 	var (
-		database   = flag.String("database", "", "SQL Server database name (required; no silent default)")
-		user       = flag.String("user", defaultUser, "SQL Server user (default: ai_reader)")
-		pwdEnvName = flag.String("password-env", defaultPwdEnv, "name of the env var holding the password (default: MSSQL_AI_PWD)")
-		selftest   = flag.Bool("selftest", false, "connect as the role, verify SELECT works and writes are rejected CLIENT-SIDE (no write is ever sent), then exit (prints to stderr)")
-		anonConfig = flag.String("anon-config", defaultAnonConfig(), "path to the anonymization rules YAML (required, fail-closed; the file is a SECRET — it contains the keywords being hidden)")
-		encrypt    = flag.String("encrypt", envOr("MSSQL_ENCRYPT", defaultEncrypt), "TDS encryption: disable | false | true | strict (default: disable)")
+		database       = flag.String("database", "", "SQL Server database name (required; no silent default)")
+		user           = flag.String("user", defaultUser, "SQL Server user (default: ai_reader)")
+		pwdEnvName     = flag.String("password-env", defaultPwdEnv, "name of the env var holding the password (default: MSSQL_AI_PWD)")
+		selftest       = flag.Bool("selftest", false, "connect as the role, verify SELECT works and writes are rejected CLIENT-SIDE (no write is ever sent), then exit (prints to stderr)")
+		anonConfig     = flag.String("anon-config", defaultAnonConfig(), "path to the anonymization rules YAML (required, fail-closed; the file is a SECRET — it contains the keywords being hidden)")
+		denyTablesFile = flag.String("deny-tables-file", "", "path to a table deny-list file (one table identifier per line, '#' comments). Tables listed there can NEVER be read through this server — e.g. payroll/HR registers. When the flag is given the file MUST exist (fail-closed); when it is omitted no table-level deny-list applies.")
+		encrypt        = flag.String("encrypt", envOr("MSSQL_ENCRYPT", defaultEncrypt), "TDS encryption: disable | false | true | strict (default: disable)")
 		// Timeouts. Defaults live in the mssql package; flags override per
 		// server entry via config.json args.
 		stmtTimeoutFlag  = flag.Duration("statement-timeout", mssql.StatementTimeout, "per-statement context timeout, cancels the in-flight query first (default: 2m)")
@@ -108,6 +109,20 @@ func main() {
 	}
 	mssql.Anonymizer = masker
 	fmt.Fprintf(os.Stderr, "anonymizer: %d rule(s) loaded from %s\n", masker.Len(), *anonConfig)
+
+	// Table deny-list: loaded before serving (and before the selftest), so a
+	// missing policy file refuses to start instead of silently serving the
+	// payroll tables. Empty list = no table-level restriction.
+	if *denyTablesFile != "" {
+		denied, derr := mssql.LoadDeniedTables(*denyTablesFile)
+		if derr != nil {
+			fmt.Fprintf(os.Stderr, "error: %v\n", derr)
+			os.Exit(2)
+		}
+		mssql.DeniedTables = denied
+		mssql.DenyListPath = *denyTablesFile
+		fmt.Fprintf(os.Stderr, "deny-list: %d table(s) blocked from %s (reloaded on change)\n", len(denied), *denyTablesFile)
+	}
 
 	if *database == "" {
 		if v := os.Getenv("MSSQL_DATABASE"); v != "" {
@@ -313,6 +328,18 @@ func runSelftest(ctx context.Context, db *sql.DB, database string) int {
 	}
 
 	fmt.Fprintf(os.Stderr, "ok: anonymizer active (%d rule(s))\n", mssql.Anonymizer.Len())
+
+	// Deny-list probe — CLIENT-SIDE ONLY: a statement naming a denied table
+	// must be refused before anything is sent to the server.
+	if len(mssql.DeniedTables) > 0 {
+		probe := "SELECT * FROM " + mssql.DeniedTables[0]
+		if derr := mssql.CheckDeniedTables(probe, nil); derr == nil {
+			fmt.Fprintf(os.Stderr, "FAIL: denied table %q passed the client deny-list check\n", mssql.DeniedTables[0])
+			return 1
+		}
+		fmt.Fprintf(os.Stderr, "ok: deny-list rejects %q CLIENT-side (nothing sent)\n", mssql.DeniedTables[0])
+	}
+
 	fmt.Fprintln(os.Stderr, "selftest: PASS")
 	return 0
 }

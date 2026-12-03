@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -118,6 +119,16 @@ func RegisterTools(s *mcp.Server, db *sql.DB, role, pwdEnv string) {
 		if err != nil {
 			return toolErr(err)
 		}
+		// Denied tables are hidden from the metadata listing too: the names
+		// are policy, not data, but there is no reason to advertise them to
+		// an agent that must not read them.
+		if DeniedCount() > 0 {
+			if idx := columnIndex(res.Columns, "name"); idx >= 0 {
+				filtered := FilterDeniedRows(res.Rows, idx)
+				res.Rows = filtered
+				res.RowCount = len(filtered)
+			}
+		}
 		return resultJSON(res)
 	})
 
@@ -142,6 +153,16 @@ func RegisterTools(s *mcp.Server, db *sql.DB, role, pwdEnv string) {
 			Content: []mcp.Content{&mcp.TextContent{Text: string(b)}},
 		}, nil, nil
 	})
+}
+
+// columnIndex returns the position of the named column, or -1 when absent.
+func columnIndex(columns []string, name string) int {
+	for i, c := range columns {
+		if strings.EqualFold(c, name) {
+			return i
+		}
+	}
+	return -1
 }
 
 // resultJSON marshals a *Result into a CallToolResult with a single text
