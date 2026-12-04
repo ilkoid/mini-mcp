@@ -53,7 +53,7 @@ const (
 	defaultUser    = "arm_ai_ro"   // poncho-oz read-only role
 	defaultPwdEnv  = "PG_USER_PWD" // same env as poncho-ai prod arm_ai_ro
 	defaultSSLMode = "disable"
-	serverVersion  = "0.1.0"
+	serverVersion  = "0.1.1"
 )
 
 // defaultAnonConfig is <home>\.config\mcp-ozon-readonly\anonymize.yaml — the
