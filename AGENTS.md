@@ -105,12 +105,13 @@ python3 scripts/weather_parity.py --place москва --past 3 --days 3   # wea
 | `mcp-ozon-readonly-run-vps.cmd` | Ozon shared-VPS wrapper: exe `%PUBLIC%\bin\mcp-ozon-readonly.exe` (override `MCP_OZON_BIN`), secrets `E:\ARM_AI\.config\mcp-ozon-readonly\env.cmd` (override `MCP_OZON_SECRETS`), PGHOST/PGPORT default to `10.120.24.155:5432`. |
 | `mcp-mssql-readonly-run.cmd` | MSSQL shared-VPS wrapper: exe `%PUBLIC%\bin\mcp-mssql-readonly.exe` (override `MCP_MSSQL_BIN`), secrets default `E:\ARM_AI\.config\mcp-mssql-readonly\env.cmd` (`set MSSQL_AI_PWD=…`; override `MCP_MSSQL_SECRETS`), MSSQL_HOST/MSSQL_PORT default to the DWH endpoint (`10.120.11.233:1433`). Installed as `C:\Users\Public\bin\mcp-mssql-readonly-run.cmd`. |
 | `zcode-workspace-config.example.json` | Template for the ANALYSTS' project `.zcode/config.json` (workspace scope: committed to their repo, auto-connects for everyone). Real host/role, no secrets. |
+| `.zcode/config.json` (LOCAL, gitignored) | Workspace registration for developers working IN THIS REPO: copy of `arm-ai/.zcode/config.json`. Without it a ZCode session here has neither DB nor web (the analysts' project carries its own committed copy). |
 | `.gitattributes` | CRLF hygiene: `*.cmd`/`*.bat` forced to CRLF (cmd breaks on LF), everything else LF, `*.exe` binary. |
 | `*_test.go` | Unit (`ro_test.go`, `tools_test.go`, `guards_test.go`, `guards_pg_test.go`, mssql `precheck_test.go`/`encode_test.go`) + integration (`ro_integration_test.go` ← `PG_TEST_DSN`; mssql `ro_integration_test.go` ← `MSSQL_TEST_DSN`). |
 | `DEPLOY-WINDOWS.md` | Full from-scratch Windows VPS deploy guide (Russian): prerequisites, network to the PG host, secrets/ACL, role bootstrap, ZCode registration, git/secrets rules, troubleshooting, checklist. Keep in sync with the README "Windows (VPS)" quick section when behavior changes. |
 | `mcp-websearch/` | Second module (`github.com/ilkoid/mcp-websearch`, own go.mod): quota-free local web search / page reader + level-4 real-browser bridge. Tools: `web_search` (plain-HTTP DDG/Bing scrape, auto-fallback), `read_url` (readable-text extraction, 48KB cap, charset-aware), `bridge_status` / `profile_fetch` / `profile_tab` (level 4 — see the bridge section below). Registered in BOTH ZCode (`~/.zcode/cli/config.json`) and AutoClaw (`~/.openclaw-autoclaw/openclaw.json`) so neither agent burns the hosted web-search/web-reader quota; steering rules live in `~/.zcode/AGENTS.md` and the auto-coder workspace AGENTS.md. `--selftest` probes the live engines; `--selftest-bridge` (needs the extension loaded) and one-shot `--profile-fetch URL` / `--profile-tab URL` exercise level 4. Windows VPS registration (added 2026-11-12): entry `websearch`, exe `C:\Users\Public\bin\mcp-websearch.exe`, `timeoutMs: 60000` (auto-mode worst case ddg-timeout 20s + bing 20s ≈ 40s; client default 30s would cut the fallback), no wrapper (no secrets), steering file `C:\Users\wsl\.zcode\AGENTS.md`; live-verified same day (DDG answers, selftest PASS). AutoClaw registration is Mac-side only. |
 | `mcp-websearch/bridge.go` | Level-4 core: mailbox hub (ONE job slot + ONE result slot on one mutex — busy = immediate refusal, never a queue), lazy owner election on `127.0.0.1:8765` (first process binds = owner; siblings become /api clients; owner death → connection refused → re-election → takeover ~5s), `X-Bridge-Token` auth (shared file `~/.config/mcp-browserbridge/token`, 0600, auto-created; 401 without it — also closes DNS-rebinding via a loopback-Host check), server-enforced pacing `--min-interval` (2s default, gateIssue debt is paid by real sleep so bursts can't pile up a wait), opt-in browser auto-start `--auto-start-browser` + `--browser-cmd` (owner launches Chrome/Edge in the user session when the extension is offline, debounced 60s — Windows RDP reality, see bridge rule 6). Sequential by design: the ONLY stateful goroutine the module ever starts is the owner's HTTP listener. |
-| `mcp-websearch/extension/` | The MV3 browser extension (vanilla JS, no build step): `background.js` short-polls `GET /job` ~1/s (the poll doubles as the MV3 keepalive; `chrome.alarms` 30s is the fallback), executes `fetch` (profile cookies + fingerprint, charset sniff, 5MB cap) and `tab_read` (one reused pinned visible tab → title/url/innerText via `chrome.scripting`); `options.html/js` holds the token. Install/load steps + port caveat live in `extension/README.md`. |
+| `mcp-websearch/extension/` | The MV3 browser extension (vanilla JS, no build step): `background.js` short-polls `GET /job` ~1/s (the poll doubles as the MV3 keepalive; `chrome.alarms` 30s is the fallback), executes `fetch` (profile cookies + fingerprint, charset sniff, 5MB cap) and `tab_read` (one reused pinned visible tab → title/url/innerText via `chrome.scripting`); `options.html/js` holds the token. Since 0.2.2 it also reads its OWN `config.json` (token/port/version — written by an installer, gitignored because it holds the token) and reloads ITSELF when that version is newer than the loaded code (`chrome.runtime.reload()`, no browser restart). Since 0.2.3 it also announces a BUILD MARKER of the running script (`X-Bridge-Ext-Build` → `extension_build` in `bridge_status`) — the manifest version alone can lie (Chrome re-reads the manifest while the service-worker script stays stale). Install/load steps + port caveat live in `extension/README.md`. |
 | `WEB-PARSING-GUIDE.md` | Handoff guide (Russian): the full tool ladder (websearch MCP → read_url → IAB browser → own bridge level 4), mcp-websearch setup/registration for ZCode+AutoClaw, empirical applicability boundaries (incl. the 2026-11-12 result: **WB passes level 4 from a real profile** — bare fetch, one polite attempt max), and the battle-tested Ozon parsing methodology (one reused tab, 3s pacing, SKU-from-URL, webPrice/material selectors, anti-WAF etiquette). Written for the sibling parsing project; keep in sync with real selector drift. A pre-transfer copy also lives at `E:\ARM_AI\docs\WEB-PARSING-GUIDE.md` — the REPO copy is canonical. |
 | `weather.py` + `weather_test.py` | Keyless weather CLI (pure Python 3 stdlib; installed as `~/bin/weather`, keep byte-identical). Primary source **open-meteo** (unblocked from RU-IP since 2026-12-04): ready daily aggregates — actual past days (`--past N`, up to 92 via forecast API), any date since 1940 (`--date A..B` via ERA5 archive, freshness ≈ yesterday, ERA5T preliminary), forecast up to 16 days (`--days N`, default 7). Fallback **met.no** (auto on network errors, forecast only — its hourly series is aggregated client-side with the overlapping `next_6_hours` trap, see file header). City gazetteer (~16 RU cities, ru.wikipedia geocoder for the rest), `--json` for pipelines, `--source` to pin a source. Free tier = non-commercial. Tests: `python3 -m unittest weather_test -v` (fixtures, no network). Full source map: WEB-PARSING-GUIDE.md §7. |
 | `cmd/mcp-weather/` + `internal/weather/` | **mcp-weather** (issue #13): the weather MCP server — Go port of the `weather.py` semantics over the shared `internal/result` envelope. Four tools: `weather_forecast` (place, days 1..16), `weather_actual` (≤92 d back via forecast API, deeper via ERA5 archive, ≤366 d per call, mixed deep-past+future rejected with a split hint), `weather_current`, `weather_stats` (aggregates). Dates ISO, "today" = Europe/Moscow (`_ "time/tzdata"` embedded — Windows needs it). auto source: open-meteo → met.no fallback for future-only ranges; fact/archive ranges refuse honestly instead of a silent substitute (weather.py parity). In-memory TTL cache (forecast/current 10 min, archive 6 h, geocode 24 h; met.no ToS "cache data locally"); HTTP serialized on one mutex. NO secrets/anonymization (issue §4.4, deliberate); `--api-key-env` ready for a paid open-meteo key (passed as the `apikey` query param — verify live when a key exists). UA has no contact email yet — `--user-agent` at deploy (met.no ToS wants one; owner decision pending, issue §6.4). Tests: `internal/weather/*_test.go` (httptest fixtures, no network). |
@@ -295,16 +296,31 @@ lands on `main`:
 
 ## ZCode registration (for reference)
 
-The weather entry (added 2026-12-04, macOS side): `weather` →
-`/Users/ilkoid/bin/mcp-weather`, no args, `timeoutMs: 60000` (issue #13
-§4.3 — open-meteo from some routes once took 10–12 s; the client default
-30 s is too tight). No wrapper: the server has no secrets. On SRVWSL the
-Windows-side entry (Кругов's §9 plan) is
-`C:/Users/Public/bin/mcp-weather.exe` in the arm-ai workspace config.
+**Two scopes exist, and since 2026-11-12 the project scope is the one that
+matters.** The analysts' projects carry the registration in the REPO —
+`arm-ai/.zcode/config.json` (9 servers: 2 PG + Ozon + 5 MSSQL/1C + websearch),
+committed to `ilkoid/arm-ai`. ZCode reads it from the project root, so every
+analyst who opens `E:\ARM_AI` gets the servers auto-connected — no per-user
+setup, no secrets in the file (the wrapper sources them). The user scope
+`~/.zcode/cli/config.json` (NOT `~/.zcode/v2/config.json`, which is provider
+config) is the fallback for personal entries; on the Windows server it is
+intentionally empty.
 
-Servers are registered in **`~/.zcode/cli/config.json`** (NOT
-`~/.zcode/v2/config.json`, which is provider config). `command` is an absolute
-path string (not an array); args/env go in the sibling `args`/`env` fields.
+**This repo has no workspace config** (`.zcode/` is in `.gitignore`, and this
+is the server repo, not a data project): a ZCode session opened here has
+neither DB nor web. If you work with data from this checkout, drop a LOCAL
+`.zcode/config.json` (copy of `arm-ai/.zcode/config.json`; it stays
+gitignored) — that is what the Windows deployment does.
+
+`command` is an absolute path string (not an array); args/env go in the
+sibling `args`/`env` fields.
+
+The weather entry (added 2026-12-04, issue #13) follows the SAME project
+scope: `weather` → the built binary, no wrapper (the server has no
+secrets), `timeoutMs: 60000` (§4.3 — open-meteo from some routes once took
+10–12 s; the client default 30 s is too tight). On SRVWSL:
+`C:/Users/Public/bin/mcp-weather.exe` in the arm-ai workspace config; on
+macOS: `~/bin/mcp-weather`.
 Prod and test are different server names (`pg-anon` / `pg-anon-test`) so a
 selftest can't hit prod. Password stays out of that JSON — the wrapper
 sources it. Per-entry timeouts (owner decision 2026-09-04, doubled after live
@@ -385,6 +401,29 @@ Rules for editing bridge code:
    (cold start + service-worker boot ≈ 3-10s fits). Default OFF — the Mac
    registration runs without the flag. The process-reaper goroutine touches
    no bridge state (the "one listener goroutine" discipline holds).
+7. **The extension is configured from its own folder, not by hand**
+   (2026-12-03, Windows side). `config.json` next to the manifest carries
+   `{port, token, version}`; the extension reads it via
+   `chrome.runtime.getURL` (its own resource) and prefers it over the manual
+   options. `version` newer than the loaded manifest → the extension reloads
+   ITSELF (`chrome.runtime.reload()`), so an update lands without restarting
+   the browser; the reload is rate-limited (once per version per 5 min) to
+   survive a stale/mismatched config. The file holds the token → it is
+   gitignored and the folder must stay ACL-locked. The extension announces
+   the code it actually runs in every poll (`X-Bridge-Ext-Version`), and
+   `bridge_status` surfaces it as `extension_version` — that is the check for
+   "the browser is running the code we just deployed". Since 0.2.3 it also
+   sends a BUILD MARKER (`X-Bridge-Ext-Build` — a literal inside
+   `background.js`), surfaced as `extension_build`: Chrome re-reads the
+   manifest even when the service-worker script stayed stale, so only the
+   marker proves a NEW script is live (empty marker = old script → browser
+   restart needed). Keep `EXT_BUILD`, `manifest.json` and the server version
+   in sync — `TestExtensionBuildMatchesManifest` enforces the first pair. An
+   extension loaded
+   BEFORE 0.2.2 has no auto-reload logic: it needs a **browser restart**
+   (verified on Chrome 155: the «Reload» button re-reads the manifest but
+   keeps the cached MV3 service-worker script), and from then on updates are
+   automatic.
 
 ## Cross-platform (Unix ↔ Windows)
 

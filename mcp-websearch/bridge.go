@@ -200,6 +200,8 @@ type bridge struct {
 	lastPoll         time.Time  // last authenticated /job or /result hit — liveness
 	lastAuthFail     time.Time  // last token rejection — "polls but wrong token" state
 	lastBrowserStart time.Time  // debounce for the browser auto-start (≥60s apart)
+	extVersion       string     // version the live extension reports (X-Bridge-Ext-Version)
+	extBuild         string     // build marker of the RUNNING script (X-Bridge-Ext-Build)
 }
 
 // bridged is this process's bridge. Nil until initBridge runs (main).
@@ -639,7 +641,67 @@ func (b *bridge) localStatus(err error) map[string]any {
 	default:
 		info["extension"] = "offline"
 	}
+	if v := b.extensionVersion(); v != "" {
+		info["extension_version"] = v
+	}
+	if v := b.extensionBuild(); v != "" {
+		info["extension_build"] = v
+	}
 	return info
+}
+
+// extensionVersion is the version the LIVE extension reports in its poll
+// header (X-Bridge-Ext-Version). It tells the operator whether the code
+// running in the browser is the one we just deployed — the gap between it
+// and the version on disk is exactly what an extension self-reload closes.
+func (b *bridge) extensionVersion() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.extVersion
+}
+
+// noteExtensionVersion records the version the extension reported on its
+// last poll. Untrusted input: trim it and cap the length (it lands in the
+// status JSON the agent reads).
+func (b *bridge) noteExtensionVersion(v string) {
+	v = strings.TrimSpace(v)
+	if len(v) > 32 {
+		v = v[:32]
+	}
+	if v == "" {
+		return
+	}
+	b.mu.Lock()
+	b.extVersion = v
+	b.mu.Unlock()
+}
+
+// extensionBuild is the build marker the RUNNING extension script reports
+// (X-Bridge-Ext-Build — a literal inside background.js). It differs from
+// extension_version on purpose: the manifest version is re-read by Chrome
+// even when the service-worker script stayed stale (the dev-mode "Reload"
+// button does exactly that on Chrome 155), so the manifest can claim a fresh
+// version while the old code keeps running. The build marker is part of the
+// script, so it changes only when a NEW script is actually live.
+func (b *bridge) extensionBuild() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.extBuild
+}
+
+// noteExtensionBuild records the build marker from the last poll. Same
+// untrusted-input treatment as noteExtensionVersion.
+func (b *bridge) noteExtensionBuild(v string) {
+	v = strings.TrimSpace(v)
+	if len(v) > 32 {
+		v = v[:32]
+	}
+	if v == "" {
+		return
+	}
+	b.mu.Lock()
+	b.extBuild = v
+	b.mu.Unlock()
 }
 
 // ownerStatus fetches the owner's GET /api/status (token-authenticated,
@@ -736,6 +798,8 @@ func (b *bridge) ownerMux() *http.ServeMux {
 			return
 		}
 		b.touchPoll()
+		b.noteExtensionVersion(r.Header.Get("X-Bridge-Ext-Version"))
+		b.noteExtensionBuild(r.Header.Get("X-Bridge-Ext-Build"))
 		if j := b.mb.takeJob(); j != nil {
 			writeJSON(w, http.StatusOK, j)
 			return

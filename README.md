@@ -393,7 +393,8 @@ go build -o ~/bin/mcp-weather ./cmd/mcp-weather
 python3 scripts/weather_parity.py --place москва --past 3 --days 3
 ```
 
-Register (user scope, no wrapper needed — no secrets):
+Register (project scope — the analysts' project `.zcode/config.json`, so every
+analyst gets it auto-connected; no wrapper needed — no secrets):
 
 ```jsonc
 "weather": {
