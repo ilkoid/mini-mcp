@@ -96,6 +96,7 @@ C:/Users/Public/bin/mcp-websearch.exe --selftest               # websearch live 
 | `mcp-ozon-readonly-run-vps.cmd` | Ozon shared-VPS wrapper: exe `%PUBLIC%\bin\mcp-ozon-readonly.exe` (override `MCP_OZON_BIN`), secrets `E:\ARM_AI\.config\mcp-ozon-readonly\env.cmd` (override `MCP_OZON_SECRETS`), PGHOST/PGPORT default to `10.120.24.155:5432`. |
 | `mcp-mssql-readonly-run.cmd` | MSSQL shared-VPS wrapper: exe `%PUBLIC%\bin\mcp-mssql-readonly.exe` (override `MCP_MSSQL_BIN`), secrets default `E:\ARM_AI\.config\mcp-mssql-readonly\env.cmd` (`set MSSQL_AI_PWD=…`; override `MCP_MSSQL_SECRETS`), MSSQL_HOST/MSSQL_PORT default to the DWH endpoint (`10.120.11.233:1433`). Installed as `C:\Users\Public\bin\mcp-mssql-readonly-run.cmd`. |
 | `zcode-workspace-config.example.json` | Template for the ANALYSTS' project `.zcode/config.json` (workspace scope: committed to their repo, auto-connects for everyone). Real host/role, no secrets. |
+| `.zcode/config.json` (LOCAL, gitignored) | Workspace registration for developers working IN THIS REPO: copy of `arm-ai/.zcode/config.json`. Without it a ZCode session here has neither DB nor web (the analysts' project carries its own committed copy). |
 | `.gitattributes` | CRLF hygiene: `*.cmd`/`*.bat` forced to CRLF (cmd breaks on LF), everything else LF, `*.exe` binary. |
 | `*_test.go` | Unit (`ro_test.go`, `tools_test.go`, `guards_test.go`, `guards_pg_test.go`, mssql `precheck_test.go`/`encode_test.go`) + integration (`ro_integration_test.go` ← `PG_TEST_DSN`; mssql `ro_integration_test.go` ← `MSSQL_TEST_DSN`). |
 | `DEPLOY-WINDOWS.md` | Full from-scratch Windows VPS deploy guide (Russian): prerequisites, network to the PG host, secrets/ACL, role bootstrap, ZCode registration, git/secrets rules, troubleshooting, checklist. Keep in sync with the README "Windows (VPS)" quick section when behavior changes. |
@@ -284,9 +285,24 @@ lands on `main`:
 
 ## ZCode registration (for reference)
 
-Servers are registered in **`~/.zcode/cli/config.json`** (NOT
-`~/.zcode/v2/config.json`, which is provider config). `command` is an absolute
-path string (not an array); args/env go in the sibling `args`/`env` fields.
+**Two scopes exist, and since 2026-11-12 the project scope is the one that
+matters.** The analysts' projects carry the registration in the REPO —
+`arm-ai/.zcode/config.json` (9 servers: 2 PG + Ozon + 5 MSSQL/1C + websearch),
+committed to `ilkoid/arm-ai`. ZCode reads it from the project root, so every
+analyst who opens `E:\ARM_AI` gets the servers auto-connected — no per-user
+setup, no secrets in the file (the wrapper sources them). The user scope
+`~/.zcode/cli/config.json` (NOT `~/.zcode/v2/config.json`, which is provider
+config) is the fallback for personal entries; on the Windows server it is
+intentionally empty.
+
+**This repo has no workspace config** (`.zcode/` is in `.gitignore`, and this
+is the server repo, not a data project): a ZCode session opened here has
+neither DB nor web. If you work with data from this checkout, drop a LOCAL
+`.zcode/config.json` (copy of `arm-ai/.zcode/config.json`; it stays
+gitignored) — that is what the Windows deployment does.
+
+`command` is an absolute path string (not an array); args/env go in the
+sibling `args`/`env` fields.
 Prod and test are different server names (`pg-anon` / `pg-anon-test`) so a
 selftest can't hit prod. Password stays out of that JSON — the wrapper
 sources it. Per-entry timeouts (owner decision 2026-09-04, doubled after live
