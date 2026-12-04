@@ -32,13 +32,22 @@ const (
 
 // chooseEndpoint maps a [from,to] range onto an open-meteo API branch
 // (weather.py parity, boundary-inclusive):
-//   - to beyond today+16 → error (forecast horizon);
+//   - to beyond today+15 → error (forecast horizon);
 //   - from ≥ today−92 → forecast API (past_days/forecast_days);
 //   - to < today → ERA5 archive;
 //   - anything else mixes deep past with future → error, split the call.
+//
+// The horizon is today+15, NOT today+16: open-meteo's forecast_days counts
+// days STARTING today (forecast_days=16 → today..today+15, verified live),
+// so a range ending at today+16 would need forecast_days=17 — the API
+// rejects it with HTTP 400 ("Forecast days is invalid. Allowed range 0 to
+// 16"), which the caller would misread as "the source is down". Refuse it
+// here with a clear message instead (weather.py has the same off-by-one and
+// surfaces the raw 400 — a deliberate divergence, see the PR comment).
 func chooseEndpoint(from, to, today time.Time) (mode endpointMode, past, fut int, err error) {
-	if to.After(today.AddDate(0, 0, 16)) {
-		return "", 0, 0, fmt.Errorf("прогноз максимум на 16 дней вперёд, а запрошено до %s", to.Format("2006-01-02"))
+	if to.After(today.AddDate(0, 0, 15)) {
+		return "", 0, 0, fmt.Errorf("прогноз максимум на 16 дней вперёд (до %s), а запрошено до %s",
+			today.AddDate(0, 0, 15).Format("2006-01-02"), to.Format("2006-01-02"))
 	}
 	if !from.Before(today.AddDate(0, 0, -92)) {
 		past = int(today.Sub(from).Hours() / 24)
@@ -105,23 +114,38 @@ func (c *Client) omFetchDaily(ctx context.Context, loc Location, mode endpointMo
 		v.Set("start_date", from.Format("2006-01-02"))
 		v.Set("end_date", to.Format("2006-01-02"))
 	}
-	cacheKey := "daily:" + base + "?" + v.Encode()
+	// Cache key MUST carry "today" and the source label MUST be computed
+	// per request: the forecast API URL does not encode the dates (past_days
+	// and forecast_days are relative to today), so several DIFFERENT date
+	// ranges collapse onto ONE cache key. The cached value therefore holds
+	// the WHOLE response window, and every read filters it down to the
+	// caller's [from,to] — otherwise the second caller receives the first
+	// caller's rows (review finding 2026-12-04: a request for 11 days
+	// returned 29 rows with foreign dates).
+	cacheKey := "daily:" + base + "?" + v.Encode() + "|today=" + today.Format("2006-01-02")
+	label := omSourceLabel(from, to, today, mode)
 	if d, ok := c.cache.getDaily(cacheKey); ok {
-		return d, nil
+		return dailyResult{
+			Days:         filterDays(d.Days, from, to),
+			Source:       label,
+			ModelUpdated: d.ModelUpdated,
+		}, nil
 	}
 	var resp omResponse
 	timeout := c.archiveTimeout()
 	if err := c.fetchJSON(ctx, base+"?"+v.Encode(), timeout, &resp); err != nil {
 		return dailyResult{}, err
 	}
-	label := omSourceLabel(from, to, today, mode)
 	d := dailyResult{
-		Days:         omParse(resp, from, to),
-		Source:       label,
+		Days:         omParseAll(resp),
 		ModelUpdated: time.Now().UTC().Format("2006-01-02T15:04:05Z"),
 	}
 	c.cache.set(cacheKey, d, c.archiveCacheTTL(mode))
-	return d, nil
+	return dailyResult{
+		Days:         filterDays(d.Days, from, to),
+		Source:       label,
+		ModelUpdated: d.ModelUpdated,
+	}, nil
 }
 
 // omSourceLabel is the weather.py source label for open-meteo.
@@ -139,14 +163,16 @@ func omSourceLabel(from, to, today time.Time, mode endpointMode) string {
 	}
 }
 
-// omParse converts the daily arrays into sorted Day rows filtered to
-// [from,to]. Nulls are tolerated per-field; precip null → 0.0 (weather.py
+// omParseAll converts the daily arrays into sorted Day rows WITHOUT a range
+// filter — the whole response window. The cache stores this full window and
+// every read filters it to the caller's [from,to] (see omFetchDaily): the
+// forecast API's URL does not encode the dates, so different ranges share
+// one cache key. Nulls are tolerated per-field; precip null → 0.0 (weather.py
 // parity — the "no precipitation" spelling in some archive rows).
-func omParse(resp omResponse, from, to time.Time) []Day {
+func omParseAll(resp omResponse) []Day {
 	byDate := map[string]Day{}
 	for i, ds := range resp.Daily.Time {
-		d, err := time.ParseInLocation("2006-01-02", ds, msk)
-		if err != nil || d.Before(from) || d.After(to) {
+		if _, err := time.ParseInLocation("2006-01-02", ds, msk); err != nil {
 			continue
 		}
 		day := Day{Date: ds, Precip: 0}
@@ -178,6 +204,16 @@ func omParse(resp omResponse, from, to time.Time) []Day {
 	}
 	sortDays(out)
 	return out
+}
+
+// omParse converts the daily arrays into sorted Day rows filtered to
+// [from,to]. A zero from/to means "no range filter" (the whole response).
+func omParse(resp omResponse, from, to time.Time) []Day {
+	days := omParseAll(resp)
+	if from.IsZero() && to.IsZero() {
+		return days
+	}
+	return filterDays(days, from, to)
 }
 
 // omFetchCurrent fetches current conditions (single request: current= vars).

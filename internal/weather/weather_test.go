@@ -2,6 +2,7 @@ package weather
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -234,6 +235,11 @@ func TestChooseEndpoint(t *testing.T) {
 		{"deep_past_archive", "2026-08-01", "2026-08-31", modeArchive, 0, 0, ""},
 		{"mixed_deep_past_and_future_rejected", "2026-08-01", "2026-12-04", "", 0, 0, "смешивает"},
 		{"too_far_future_rejected", "2026-12-04", "2026-12-21", "", 0, 0, "16 дней"},
+		// forecast_days counts days STARTING today (16 → today..today+15),
+		// so today+16 would need forecast_days=17 → the API 400s. Refused
+		// here with a clear message (review finding 2026-12-04).
+		{"horizon_edge_today_plus_16_rejected", "2026-12-04", "2026-12-20", "", 0, 0, "16 дней"},
+		{"horizon_edge_today_plus_15_ok", "2026-12-04", "2026-12-19", modeForecast, 0, 16, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -281,6 +287,77 @@ func TestOmParseEmptyWhenOutOfRange(t *testing.T) {
 	}
 	if days := omParse(resp, mustDate(t, "2027-01-01"), mustDate(t, "2027-01-07")); len(days) != 0 {
 		t.Errorf("days = %d, want 0", len(days))
+	}
+}
+
+// TestOmParseAllKeepsWholeWindow: the unfiltered parse is what the CACHE
+// stores (the response window), so it must keep every row the API sent.
+func TestOmParseAllKeepsWholeWindow(t *testing.T) {
+	var resp omResponse
+	if err := json.Unmarshal([]byte(omDailyFixture), &resp); err != nil {
+		t.Fatalf("fixture: %v", err)
+	}
+	if days := omParseAll(resp); len(days) != 3 {
+		t.Errorf("days = %d, want 3 (whole response window)", len(days))
+	}
+}
+
+// TestOmCacheDistinguishesRanges is the REGRESSION for the cache-collision
+// bug found in review (2026-12-04): the forecast API's URL does not encode
+// the requested dates (past_days/forecast_days are relative to today), so
+// two DIFFERENT [from,to] ranges can share ONE cache key. The cached value
+// must therefore hold the whole response window and every read must filter
+// it down to the caller's range — otherwise the second caller receives the
+// first caller's rows (live symptom: a request for 11 days returned 29 rows
+// with foreign dates).
+//
+// The fixture server counts requests: the second range MUST be served from
+// the cache (no second HTTP call) AND return exactly its own rows.
+func TestOmCacheDistinguishesRanges(t *testing.T) {
+	c := newTestClient(SourceOpenMeteo)
+	today := Today(time.Now())
+	// Build a fixture window around TODAY so the test does not depend on the
+	// calendar date: 11 days, today-5 .. today+5.
+	days := make([]string, 0, 11)
+	for i := -5; i <= 5; i++ {
+		days = append(days, today.AddDate(0, 0, i).Format("2006-01-02"))
+	}
+	times, _ := json.Marshal(days)
+	body := fmt.Sprintf(`{"daily":{"time":%s,"weather_code":[3],"temperature_2m_max":[1.0],"temperature_2m_min":[0.0],"precipitation_sum":[0.5],"wind_speed_10m_max":[7.0]}}`, times)
+	var hits int
+	srv := fixtureServer(t, body, func(r *http.Request) { hits++ })
+	withEndpoints(t, srv.URL, deadServer(), deadServer(), deadServer())
+	loc := Location{Name: "москва", Lat: 55.7558, Lon: 37.6173}
+
+	// Two ranges over the SAME response window (same URL ⇒ same cache key)
+	// but with DIFFERENT bounds.
+	wide, err := c.omFetchDaily(t.Context(), loc, modeForecast, 5, 6, today.AddDate(0, 0, -5), today.AddDate(0, 0, 5), today)
+	if err != nil {
+		t.Fatalf("wide fetch: %v", err)
+	}
+	narrow, err := c.omFetchDaily(t.Context(), loc, modeForecast, 5, 6, today.AddDate(0, 0, 1), today.AddDate(0, 0, 2), today)
+	if err != nil {
+		t.Fatalf("narrow fetch: %v", err)
+	}
+	if hits != 1 {
+		t.Errorf("HTTP hits = %d, want 1 (second range must come from the cache)", hits)
+	}
+	if len(wide.Days) != 11 {
+		t.Errorf("wide days = %d, want 11", len(wide.Days))
+	}
+	if len(narrow.Days) != 2 {
+		t.Errorf("narrow days = %d, want 2 (its own range must filter the cached window)", len(narrow.Days))
+	}
+	if narrow.Days[0].Date != today.AddDate(0, 0, 1).Format("2006-01-02") {
+		t.Errorf("narrow first date = %q, want today+1", narrow.Days[0].Date)
+	}
+	// The source label is per-request too: it must be recomputed, not
+	// inherited from the cached entry.
+	if wide.Source != "open-meteo факт+прогноз" {
+		t.Errorf("wide source = %q", wide.Source)
+	}
+	if narrow.Source != "open-meteo прогноз" {
+		t.Errorf("narrow source = %q (label must be recomputed per request)", narrow.Source)
 	}
 }
 

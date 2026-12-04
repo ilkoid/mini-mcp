@@ -115,12 +115,17 @@ func runSelftest(ctx context.Context, c *weather.Client) int {
 	}
 	fmt.Fprintf(os.Stderr, "ok: weather_forecast москва 3 дня: %d строк (%s)\n", len(fc.Days), fc.Source)
 
-	ac, _, err := c.FetchDaily(ctx, "москва", today.AddDate(0, 0, -7), today.AddDate(0, 0, -1))
+	// The DEEP PAST week (>92 days back) — this range is served by the ERA5
+	// ARCHIVE API, not the forecast API, so the selftest covers both branches
+	// (issue #13 §4.5: current + forecast + one archive request). A recent
+	// past week would silently exercise the forecast API again and leave the
+	// archive path untested.
+	ac, _, err := c.FetchDaily(ctx, "москва", today.AddDate(0, 0, -120), today.AddDate(0, 0, -114))
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "FAIL: weather_actual москва прошлая неделя: %v\n", err)
+		fmt.Fprintf(os.Stderr, "FAIL: weather_actual москва архив (120..114 дня назад): %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "ok: weather_actual москва прошлая неделя: %d строк (%s)\n", len(ac.Days), ac.Source)
+	fmt.Fprintf(os.Stderr, "ok: weather_actual москва архив (120..114 дня назад): %d строк (%s)\n", len(ac.Days), ac.Source)
 
 	fmt.Fprintln(os.Stderr, "selftest: PASS")
 	return 0
