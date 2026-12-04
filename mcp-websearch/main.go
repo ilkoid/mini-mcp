@@ -44,7 +44,11 @@ const defaultHTTPTimeout = 20 * time.Second
 // /api/status instead of reporting its own zero-clock "offline".
 // 0.2.2 = the extension reports its own version (X-Bridge-Ext-Version) and
 // bridge_status shows it as extension_version.
-const version = "0.2.2"
+// 0.2.3 = the extension also reports its BUILD MARKER (X-Bridge-Ext-Build —
+// a literal inside the running script): the manifest version can be re-read
+// by Chrome while the service-worker script stays stale, so only the marker
+// proves that a NEW script is live.
+const version = "0.2.3"
 
 func main() {
 	log.SetFlags(0)
