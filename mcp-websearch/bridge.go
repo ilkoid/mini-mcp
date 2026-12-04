@@ -200,6 +200,7 @@ type bridge struct {
 	lastPoll         time.Time  // last authenticated /job or /result hit — liveness
 	lastAuthFail     time.Time  // last token rejection — "polls but wrong token" state
 	lastBrowserStart time.Time  // debounce for the browser auto-start (≥60s apart)
+	extVersion       string     // version the live extension reports (X-Bridge-Ext-Version)
 }
 
 // bridged is this process's bridge. Nil until initBridge runs (main).
@@ -639,7 +640,36 @@ func (b *bridge) localStatus(err error) map[string]any {
 	default:
 		info["extension"] = "offline"
 	}
+	if v := b.extensionVersion(); v != "" {
+		info["extension_version"] = v
+	}
 	return info
+}
+
+// extensionVersion is the version the LIVE extension reports in its poll
+// header (X-Bridge-Ext-Version). It tells the operator whether the code
+// running in the browser is the one we just deployed — the gap between it
+// and the version on disk is exactly what an extension self-reload closes.
+func (b *bridge) extensionVersion() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.extVersion
+}
+
+// noteExtensionVersion records the version the extension reported on its
+// last poll. Untrusted input: trim it and cap the length (it lands in the
+// status JSON the agent reads).
+func (b *bridge) noteExtensionVersion(v string) {
+	v = strings.TrimSpace(v)
+	if len(v) > 32 {
+		v = v[:32]
+	}
+	if v == "" {
+		return
+	}
+	b.mu.Lock()
+	b.extVersion = v
+	b.mu.Unlock()
 }
 
 // ownerStatus fetches the owner's GET /api/status (token-authenticated,
@@ -736,6 +766,7 @@ func (b *bridge) ownerMux() *http.ServeMux {
 			return
 		}
 		b.touchPoll()
+		b.noteExtensionVersion(r.Header.Get("X-Bridge-Ext-Version"))
 		if j := b.mb.takeJob(); j != nil {
 			writeJSON(w, http.StatusOK, j)
 			return

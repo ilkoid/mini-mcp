@@ -459,6 +459,46 @@ func TestStatusInfoClientRelaysOwner(t *testing.T) {
 	b.close()
 }
 
+// TestExtensionVersionReported: the extension announces its own version on
+// every poll (X-Bridge-Ext-Version) and the owner surfaces it as
+// extension_version — that is how an operator sees whether the code running
+// in the browser is the freshly deployed one.
+func TestExtensionVersionReported(t *testing.T) {
+	b := newTestBridge(t, "127.0.0.1:0", filepath.Join(t.TempDir(), "token"), 10*time.Millisecond, time.Second)
+	if err := b.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+
+	poll := func(version string) {
+		req, _ := http.NewRequest(http.MethodGet, "http://"+b.addr+"/job", nil)
+		req.Header.Set("X-Bridge-Token", b.token)
+		if version != "" {
+			req.Header.Set("X-Bridge-Ext-Version", version)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+
+	poll("0.2.2")
+	info := b.statusInfo()
+	if got := info["extension_version"]; got != "0.2.2" {
+		t.Fatalf("extension_version = %v, want 0.2.2", got)
+	}
+	if info["extension"] != "online" {
+		t.Fatalf("extension = %v, want online", info["extension"])
+	}
+
+	// a poll without the header must not erase the known version
+	poll("")
+	if got := b.statusInfo()["extension_version"]; got != "0.2.2" {
+		t.Fatalf("extension_version after a header-less poll = %v, want 0.2.2", got)
+	}
+}
+
 // TestBridgeTimeoutFreesSlot: extension offline → dispatch fails after
 // jobTimeout AND the slot is freed (the next offer is not stuck busy).
 func TestBridgeTimeoutFreesSlot(t *testing.T) {

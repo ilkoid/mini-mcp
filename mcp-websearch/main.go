@@ -42,7 +42,9 @@ const defaultHTTPTimeout = 20 * time.Second
 // the real-browser bridge (bridge.go + extension/) on top of web_search and
 // read_url. 0.2.1 = bridge_status fix: a client relays the owner's
 // /api/status instead of reporting its own zero-clock "offline".
-const version = "0.2.1"
+// 0.2.2 = the extension reports its own version (X-Bridge-Ext-Version) and
+// bridge_status shows it as extension_version.
+const version = "0.2.2"
 
 func main() {
 	log.SetFlags(0)
