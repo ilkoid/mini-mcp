@@ -15,6 +15,9 @@ anonymize*.yaml
 .DS_Store
 *.swp
 
+# Python bytecode cache (weather.py test runs)
+__pycache__/
+
 # Local ZCode session artifacts (plans, etc.)
 .zcode/
 
