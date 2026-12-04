@@ -415,3 +415,26 @@ weather --source met.no ...  # принудительный источник (de
 `ru.wikipedia.org/w/api.php?prop=coordinates` (нативная кириллица,
 RU-доступен; met.no свой name-lookup retired, open-meteo-геокодер недоступен
 с RU-IP).
+
+### 7а. MCP-инструмент `mcp-weather` (для анализа в ZCode, 2026-12-04)
+
+CLI остаётся для людей и скриптов; агенту в ZCode погода теперь видна
+инструментами (issue #13, сервер в корневом модуле `cmd/mcp-weather/` +
+`internal/weather/`, тот же envelope `{columns, row_count, truncated,
+notice, rows}`, что у БД-серверов — ряды соединяются по ISO-дате с
+бизнес-таблицами):
+
+- `weather_forecast` (place, days 1..16), `weather_actual` (date_from..
+  date_to; ≤92 дн. назад — forecast API, глубже — ERA5-архив, ≤366 дн. на
+  вызов, смешение глубокой истории с будущим — ошибка с подсказкой),
+  `weather_current`, `weather_stats` (сумма осадков, средние t°, дни с
+  осадками/снежные/морозные).
+- Даты ISO, «сегодня» — Europe/Moscow; кэш в памяти (прогноз 10 мин,
+  архив 6 ч); auto: open-meteo → met.no только для будущих диапазонов,
+  факт при падении не подменяется молча (паритет с weather.py).
+- Секретов нет (free tier без ключа); флаг `--api-key-env` заложен под
+  платный ключ open-meteo. Сборка/проверка:
+  `go build -o ~/bin/mcp-weather ./cmd/mcp-weather && ~/bin/mcp-weather --selftest`;
+  паритет с CLI: `python3 scripts/weather_parity.py --place москва --past 3 --days 3`.
+- UA без контактной почты (met.no ToS просит контакт) — при деплое
+  добавить `--user-agent` с почтой владельца; решение за владельцем.

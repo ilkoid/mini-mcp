@@ -1,8 +1,8 @@
-# AGENTS.md — mcp-pg-readonly / mcp-mssql-readonly / mcp-ozon-readonly
+# AGENTS.md — mcp-pg-readonly / mcp-mssql-readonly / mcp-ozon-readonly / mcp-weather
 
-Three tiny **read-only MCP servers** for the ZCode agent over stdio JSON-RPC,
-sharing one **keyword-anonymization engine** (`internal/anon`, YAML rules,
-fail-closed `--anon-config`):
+Four tiny **read-only MCP servers** for the ZCode agent over stdio
+JSON-RPC; the three DB ones share one **keyword-anonymization engine**
+(`internal/anon`, YAML rules, fail-closed `--anon-config`):
 
 - `mcp-pg-readonly` (PostgreSQL / WB): tools `pg_readonly_query`,
   `pg_list_tables`, `pg_describe_table`.
@@ -12,6 +12,12 @@ fail-closed `--anon-config`):
   (`raw`/`analytics`/`recs`/`cfg`/`ops`) with `ozon_` table prefix.
 - `mcp-mssql-readonly` (SQL Server / DWH): tools `mssql_readonly_query`,
   `mssql_list_dbs`, `mssql_list_tables`, `mssql_describe_table`.
+- `mcp-weather` (open-meteo / met.no, no DB): tools `weather_forecast`,
+  `weather_actual`, `weather_current`, `weather_stats` — daily weather rows
+  over the shared `internal/result` envelope, ISO dates in Europe/Moscow
+  (issue #13; behavioral spec: `weather.py`, parity via
+  `scripts/weather_parity.py`). No secrets, no anonymization (§4.4 of the
+  issue — deliberate); `--api-key-env` is wired for a future paid key.
 
 Separate Go module (`mini-mcp`) — **not** part of poncho-ai. The folder is
 `mini-mcp`; the binary names (`mcp-pg-readonly`, `mcp-mssql-readonly`) are
@@ -51,6 +57,9 @@ MSSQL_TEST_DSN="sqlserver://ai_reader:...@host:1433?database=db" \
 cd mcp-websearch && go vet ./... && go test ./...              # websearch gate (own module, no DB)
 go build -o "C:/Users/Public/bin/mcp-websearch.exe" .          # websearch install (Windows VPS)
 C:/Users/Public/bin/mcp-websearch.exe --selftest               # websearch live check (search + read)
+go build -o ~/bin/mcp-weather ./cmd/mcp-weather                # weather binary (no secrets, no DB)
+~/bin/mcp-weather --selftest                                   # weather live check (current + forecast + archive)
+python3 scripts/weather_parity.py --place москва --past 3 --days 3   # weather.py parity (live APIs)
 ```
 
 - `--database` is **required** in both binaries (no silent prod default).
@@ -104,6 +113,8 @@ C:/Users/Public/bin/mcp-websearch.exe --selftest               # websearch live 
 | `mcp-websearch/extension/` | The MV3 browser extension (vanilla JS, no build step): `background.js` short-polls `GET /job` ~1/s (the poll doubles as the MV3 keepalive; `chrome.alarms` 30s is the fallback), executes `fetch` (profile cookies + fingerprint, charset sniff, 5MB cap) and `tab_read` (one reused pinned visible tab → title/url/innerText via `chrome.scripting`); `options.html/js` holds the token. Install/load steps + port caveat live in `extension/README.md`. |
 | `WEB-PARSING-GUIDE.md` | Handoff guide (Russian): the full tool ladder (websearch MCP → read_url → IAB browser → own bridge level 4), mcp-websearch setup/registration for ZCode+AutoClaw, empirical applicability boundaries (incl. the 2026-11-12 result: **WB passes level 4 from a real profile** — bare fetch, one polite attempt max), and the battle-tested Ozon parsing methodology (one reused tab, 3s pacing, SKU-from-URL, webPrice/material selectors, anti-WAF etiquette). Written for the sibling parsing project; keep in sync with real selector drift. A pre-transfer copy also lives at `E:\ARM_AI\docs\WEB-PARSING-GUIDE.md` — the REPO copy is canonical. |
 | `weather.py` + `weather_test.py` | Keyless weather CLI (pure Python 3 stdlib; installed as `~/bin/weather`, keep byte-identical). Primary source **open-meteo** (unblocked from RU-IP since 2026-12-04): ready daily aggregates — actual past days (`--past N`, up to 92 via forecast API), any date since 1940 (`--date A..B` via ERA5 archive, freshness ≈ yesterday, ERA5T preliminary), forecast up to 16 days (`--days N`, default 7). Fallback **met.no** (auto on network errors, forecast only — its hourly series is aggregated client-side with the overlapping `next_6_hours` trap, see file header). City gazetteer (~16 RU cities, ru.wikipedia geocoder for the rest), `--json` for pipelines, `--source` to pin a source. Free tier = non-commercial. Tests: `python3 -m unittest weather_test -v` (fixtures, no network). Full source map: WEB-PARSING-GUIDE.md §7. |
+| `cmd/mcp-weather/` + `internal/weather/` | **mcp-weather** (issue #13): the weather MCP server — Go port of the `weather.py` semantics over the shared `internal/result` envelope. Four tools: `weather_forecast` (place, days 1..16), `weather_actual` (≤92 d back via forecast API, deeper via ERA5 archive, ≤366 d per call, mixed deep-past+future rejected with a split hint), `weather_current`, `weather_stats` (aggregates). Dates ISO, "today" = Europe/Moscow (`_ "time/tzdata"` embedded — Windows needs it). auto source: open-meteo → met.no fallback for future-only ranges; fact/archive ranges refuse honestly instead of a silent substitute (weather.py parity). In-memory TTL cache (forecast/current 10 min, archive 6 h, geocode 24 h; met.no ToS "cache data locally"); HTTP serialized on one mutex. NO secrets/anonymization (issue §4.4, deliberate); `--api-key-env` ready for a paid open-meteo key (passed as the `apikey` query param — verify live when a key exists). UA has no contact email yet — `--user-agent` at deploy (met.no ToS wants one; owner decision pending, issue §6.4). Tests: `internal/weather/*_test.go` (httptest fixtures, no network). |
+| `scripts/weather_parity.py` | Parity gate (issue #13 §5.6): runs `weather.py --json` and `mcp-weather` back-to-back against the live APIs and diffs per-day fields (tolerance 0.05, model_updated informational). SDK servers tear down on stdin EOF, so the script keeps the pipe open while reading the reply. Exit 0 = parity. |
 
 ## Architecture rules that matter for edits
 
@@ -283,6 +294,13 @@ lands on `main`:
    past incident is why — see Secrets hygiene below).
 
 ## ZCode registration (for reference)
+
+The weather entry (added 2026-12-04, macOS side): `weather` →
+`/Users/ilkoid/bin/mcp-weather`, no args, `timeoutMs: 60000` (issue #13
+§4.3 — open-meteo from some routes once took 10–12 s; the client default
+30 s is too tight). No wrapper: the server has no secrets. On SRVWSL the
+Windows-side entry (Кругов's §9 plan) is
+`C:/Users/Public/bin/mcp-weather.exe` in the arm-ai workspace config.
 
 Servers are registered in **`~/.zcode/cli/config.json`** (NOT
 `~/.zcode/v2/config.json`, which is provider config). `command` is an absolute
