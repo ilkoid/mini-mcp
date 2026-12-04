@@ -21,6 +21,15 @@ const TAB_WAIT_MAX_MS = 15000;
 // Chrome держит в памяти). Версия на ДИСКЕ живёт в config.json рядом с
 // манифестом — её ставит установщик (см. README).
 const EXT_VERSION = (chrome.runtime.getManifest().version || "").trim();
+// МАРКЕР РАБОТАЮЩЕГО КОДА — литерал в САМОМ скрипте. EXT_VERSION приходит
+// из манифеста, а Chrome перечитывает манифест даже тогда, когда скрипт
+// service worker остался старым (кнопка «Reload» в chrome://extensions на
+// Chrome 155 ведёт себя именно так). Этот литерал меняется ТОЛЬКО с новым
+// скриптом — поэтому X-Bridge-Ext-Build честно отвечает на вопрос «в
+// браузере едет новый код или только обновился манифест».
+// Держим вручную с manifest.json: расхождение ловит go-тест
+// TestExtensionBuildMatchesManifest.
+const EXT_BUILD = "0.2.3";
 const CONFIG_FILE = "config.json";
 const RELOAD_COOLDOWN_MS = 5 * 60 * 1000; // не чаще раза в 5 мин на ту же версию
 
@@ -104,6 +113,7 @@ async function postResult(id, payload) {
       headers: {
         "X-Bridge-Token": cfg.token,
         "X-Bridge-Ext-Version": EXT_VERSION,
+        "X-Bridge-Ext-Build": EXT_BUILD,
         "Content-Type": "application/json",
       },
       body: JSON.stringify(payload),
@@ -300,7 +310,11 @@ async function pollLoop(myToken) {
   while (loopToken === myToken) {
     try {
       const resp = await fetch(bridgeURL("/job"), {
-        headers: { "X-Bridge-Token": cfg.token, "X-Bridge-Ext-Version": EXT_VERSION },
+        headers: {
+          "X-Bridge-Token": cfg.token,
+          "X-Bridge-Ext-Version": EXT_VERSION,
+          "X-Bridge-Ext-Build": EXT_BUILD,
+        },
       });
       if (resp.status === 204) {
         await sleep(POLL_IDLE_MS); // пусто — обычный холостой ход
@@ -329,7 +343,13 @@ async function pollLoop(myToken) {
 async function start() {
   await loadCfg();
   loopToken++;
-  log(`start: port=${cfg.port} source=${cfg.source} version=${EXT_VERSION}`);
+  log(`start: port=${cfg.port} source=${cfg.source} version=${EXT_VERSION} build=${EXT_BUILD}`);
+  if (EXT_BUILD !== EXT_VERSION) {
+    // Расхождение «скрипт vs манифест»: чинится bump'ом обеих версий
+    // (go-тест TestExtensionBuildMatchesManifest не даёт этому разойтись
+    // в репозитории — предупреждение нужно для РУЧНЫХ правок поверх).
+    log(`WARNING: build ${EXT_BUILD} != manifest version ${EXT_VERSION}`);
+  }
   pollLoop(loopToken).catch((e) => log("loop crashed:", e));
   // самообновление: config.json на диске может быть новее загруженного кода
   maybeSelfReload().catch((e) => log("self-reload check failed:", e));
