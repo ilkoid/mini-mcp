@@ -37,7 +37,7 @@ OM_PAST_MAX, OM_FUT_MAX = 92, 16  # лимиты forecast API (дней)
 CITIES = {  # офлайн-справочник частых городов: (lat, lon)
     "moscow": (55.7558, 37.6173), "москва": (55.7558, 37.6173),
     "khimki": (55.8892, 37.4406), "химки": (55.8892, 37.4406),
-    "spb": (59.9386, 30.3141), "питер": (59.9386, 30.3141),
+    "spb": (59.9386, 30.3141), "питер": (59.9386, 30.3141), "спб": (59.9386, 30.3141),
     "санкт-петербург": (59.9386, 30.3141),
     "sochi": (43.5855, 39.7231), "сочи": (43.5855, 39.7231),
     "kazan": (55.7963, 49.1088), "казань": (55.7963, 49.1088),
@@ -268,7 +268,10 @@ def main():
     if a.source == "met.no":
         if d_from < today:
             sys.exit("met.no отдаёт только прогноз (≈9 дней); прошлое бери у open-meteo (--source auto)")
-        source, updated, days_out = metno_fetch(lat, lon)
+        try:
+            source, updated, days_out = metno_fetch(lat, lon)
+        except RuntimeError as e:  # сеть/HTTP: таймаут, TLS, 4xx-5xx
+            sys.exit(f"met.no недоступен ({e})")
     else:
         try:
             source, updated, days_out = om_fetch(lat, lon, d_from, d_to, today)
@@ -277,7 +280,10 @@ def main():
                 sys.exit(f"open-meteo недоступен ({e}); "
                          + ("" if d_from < today else "повтори с --source met.no (только прогноз)"))
             print(f"open-meteo недоступен ({e}), fallback met.no", file=sys.stderr)
-            source, updated, days_out = metno_fetch(lat, lon)
+            try:
+                source, updated, days_out = metno_fetch(lat, lon)
+            except RuntimeError as e2:  # оба источника лежат — сообщаем оба
+                sys.exit(f"open-meteo недоступен ({e}); fallback met.no тоже недоступен ({e2})")
     days_out = [(d, v) for d, v in days_out if d_from <= d <= d_to]  # met.no: срезать хвост серии
 
     if a.json:

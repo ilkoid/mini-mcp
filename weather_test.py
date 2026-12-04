@@ -149,5 +149,45 @@ class TestWMO(unittest.TestCase):
                 self.fail(f"токен {tok!r} из WMO отсутствует в SYMS")
 
 
+class TestResolve(unittest.TestCase):
+    def test_gazetteer_hit_without_network(self):
+        lat, lon, name = weather.resolve("спб")
+        self.assertEqual((lat, lon), (59.9386, 30.3141))
+        self.assertEqual(name, "спб")
+
+    def test_coordinates_direct(self):
+        lat, lon, name = weather.resolve("55.75,37.62")
+        self.assertAlmostEqual(lat, 55.75)
+        self.assertAlmostEqual(lon, 37.62)
+
+
+class TestErrorPaths(unittest.TestCase):
+    """Источник недоступен → внятное сообщение в stderr/exit, а НЕ traceback."""
+
+    def _run_main(self, argv):
+        with mock.patch.object(weather.sys, "argv", ["weather"] + argv), \
+             mock.patch.object(weather, "resolve", lambda q: (55.75, 37.62, "москва")), \
+             mock.patch.object(weather, "http_json", side_effect=RuntimeError("сеть: оборвалось")):
+            with self.assertRaises(SystemExit) as ctx:
+                weather.main()
+        return str(ctx.exception.code)
+
+    def test_source_metno_failure_is_clean(self):
+        msg = self._run_main(["--source", "met.no", "--days", "3", "москва"])
+        self.assertIn("met.no недоступен", msg)
+        self.assertNotIn("Traceback", msg)
+
+    def test_auto_fallback_failure_is_clean(self):
+        msg = self._run_main(["--days", "3", "москва"])
+        self.assertIn("open-meteo недоступен", msg)
+        self.assertIn("met.no тоже недоступен", msg)
+
+    def test_auto_fallback_never_claims_facts(self):
+        # факт/архив при упавшем open-meteo — честный отказ, а не тихий met.no
+        msg = self._run_main(["--past", "3", "--days", "3", "москва"])
+        self.assertIn("open-meteo недоступен", msg)
+        self.assertNotIn("fallback met.no", msg)
+
+
 if __name__ == "__main__":
     unittest.main()
