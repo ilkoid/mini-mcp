@@ -363,6 +363,51 @@ data eras; `N'…'` literals are understood; blocked leak functions are the
 T-SQL set (LEFT/RIGHT/SUBSTRING/STUFF/REPLACE/HASHBYTES/COMPRESS/LEN/
 DATALENGTH/CHARINDEX/…) plus CAST/CONVERT-to-VARBINARY.
 
+## Weather (mcp-weather)
+
+Fourth server: **mcp-weather** — daily weather rows as an analysis tool
+(issue #13). Same `internal/result` envelope as the DB servers, so the agent
+joins weather by ISO date with business tables. Sources: **open-meteo**
+primary (forecast + recent actuals + ERA5 archive back to 1940; free
+non-commercial tier, keyless) with **met.no** fallback for forecasts
+(CC BY 4.0, forecast-only ≈9 days). No secrets, no anonymization — a
+deliberate exception (issue #13 §4.4); `--api-key-env` is wired for a
+future paid open-meteo key.
+
+| Tool | What it does |
+|---|---|
+| `weather_forecast` | Daily forecast rows (`place`, `days` 1..16): date, tmin_c, tmax_c, precip_mm, wind_max_kmh, wmo_code, symbol (Russian). |
+| `weather_actual` | Fact/archive rows (`place`, `date_from`, `date_to`): ≤92 days back via forecast API, deeper via ERA5 archive; ≤366 days per call; mixed deep-past+future ranges rejected with a split hint. |
+| `weather_current` | One row of current conditions: observed_at (RFC3339, MSK), t_c, feels_like_c, precip_mm, wind_kmh, wmo_code, symbol. |
+| `weather_stats` | One aggregate row for a period: precip sum, avg tmin/tmax, precip/snow/frost day counts. |
+
+All dates are ISO `YYYY-MM-DD` with "today" computed in **Europe/Moscow**.
+Behavioral spec: `weather.py` (stays the human CLI); parity is checked by
+`scripts/weather_parity.py` (runs both against the live APIs and diffs the
+fields). met.no's overlapping `next_6_hours` trap is handled exactly as in
+`weather.py` (hourly steps count `next_1_hours` only).
+
+```bash
+go build -o ~/bin/mcp-weather ./cmd/mcp-weather
+~/bin/mcp-weather --selftest                 # live: current + forecast + archive
+python3 scripts/weather_parity.py --place москва --past 3 --days 3
+```
+
+Register (project scope — the analysts' project `.zcode/config.json`, so every
+analyst gets it auto-connected; no wrapper needed — no secrets):
+
+```jsonc
+"weather": {
+  "type": "stdio",
+  "command": "/Users/ilkoid/bin/mcp-weather",
+  "args": [],
+  "timeoutMs": 60000
+}
+```
+
+The default User-Agent carries no contact email (met.no ToS asks for one) —
+override with `--user-agent` at deploy time once a contact is chosen.
+
 ## Windows (VPS)
 
 > Full from-scratch walkthrough — prerequisites, networking to the PG host,
